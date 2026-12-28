@@ -1,14 +1,10 @@
+import AppKit
 import Carbon.HIToolbox
 
 /// A keyboard shortcut that works in every app. Unlike watching the keyboard, this needs no privacy permission.
 final class Shortcut {
-    static let choices: [(name: String, key: Int, modifiers: Int)] = [
-        ("Off", 0, 0), ("⌃⌥⌘P", kVK_ANSI_P, controlKey | optionKey | cmdKey), ("⌃⌥P", kVK_ANSI_P, controlKey | optionKey),
-        ("⌃⌥⌘O", kVK_ANSI_O, controlKey | optionKey | cmdKey),
-    ]
-
     private let action: () -> Void
-    private var handler: EventHandlerRef?, key: EventHotKeyRef?
+    private var handler: EventHandlerRef?, hotKey: EventHotKeyRef?
 
     init(_ action: @escaping () -> Void) {
         self.action = action
@@ -20,16 +16,27 @@ final class Shortcut {
     }
 
     deinit {
-        if let key { UnregisterEventHotKey(key) }
+        if let hotKey { UnregisterEventHotKey(hotKey) }
         if let handler { RemoveEventHandler(handler) }
     }
 
-    /// Returns false if macOS refuses the shortcut.
-    func use(_ choice: Int) -> Bool {
-        if let key { UnregisterEventHotKey(key) }
-        key = nil
-        guard Self.choices.indices.contains(choice), choice > 0 else { return true }
+    /// Replaces the shortcut. Returns false if macOS refuses it.
+    @discardableResult func use(key: Int, modifiers: Int) -> Bool {
+        if let hotKey { UnregisterEventHotKey(hotKey) }
+        hotKey = nil
+        guard modifiers != 0 else { return true }   // off
         let id = EventHotKeyID(signature: 0x50554C50, id: 1)   // "PULP"
-        return RegisterEventHotKey(UInt32(Self.choices[choice].key), UInt32(Self.choices[choice].modifiers), id, GetApplicationEventTarget(), 0, &key) == noErr
+        return RegisterEventHotKey(UInt32(key), UInt32(modifiers), id, GetApplicationEventTarget(), 0, &hotKey) == noErr
+    }
+
+    /// What was pressed, if it can be a shortcut: at least one of Control, Option and Command, so typing stays possible.
+    static func read(_ event: NSEvent) -> (key: Int, modifiers: Int, name: String)? {
+        let flags = event.modifierFlags
+        guard !flags.isDisjoint(with: [.control, .option, .command]),
+              let character = event.charactersIgnoringModifiers?.uppercased(), let first = character.unicodeScalars.first,
+              first.value > 32, first.value < 0xF700 else { return nil }
+        let parts: [(NSEvent.ModifierFlags, Int, String)] = [(.control, controlKey, "⌃"), (.option, optionKey, "⌥"), (.shift, shiftKey, "⇧"), (.command, cmdKey, "⌘")]
+        let used = parts.filter { flags.contains($0.0) }
+        return (Int(event.keyCode), used.reduce(0) { $0 | $1.1 }, used.map(\.2).joined() + character)
     }
 }

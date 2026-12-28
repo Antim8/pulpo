@@ -1,50 +1,40 @@
 import AppKit
-import ServiceManagement
+import SwiftUI
 
 final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
-    private static let sizes: [(String, Float)] = [("Small", 0.75), ("Medium", 1.1), ("Large", 1.7)]
+    private static let sizes: [(String, Double)] = [("Small", 0.75), ("Medium", 1.1), ("Large", 1.7)]
     static let colors: [(String, V3)] = [
         ("Coral", V3(1, 0.45, 0.42)), ("Lagoon", V3(0.16, 0.72, 0.72)), ("Grape", V3(0.62, 0.45, 0.93)),
         ("Mango", V3(1, 0.65, 0.2)), ("Deep Sea", V3(0.27, 0.42, 0.82)),
     ]
 
     private let settings = UserDefaults.standard
-    private let octopus = Octopus()
     private let sounds = Sounds()
     private let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-    private var window: NSWindow!
-    private var view: MetalView!
-    private var renderer: Renderer!
+    private var pet: Pet!
+    private var octopus: Octopus { pet.octopus }
     private var volume: Volume!
     private var link: CADisplayLink!
     private var lastFrame = 0.0
     private var press: (point: NSPoint, pasteboard: Int, onText: Bool)?
     private var menuTimer: Timer?
-    private var paused = false, isFullScreen = false, isLocked = false, isDisplayAsleep = false
-    private var isHidden: Bool { paused || isFullScreen || isLocked || isDisplayAsleep }
-    private var loginItem: NSMenuItem!
+    private var paused = false, isDisturbing = false, isLocked = false, isDisplayAsleep = false
+    private var isHidden: Bool { paused || isDisturbing || isLocked || isDisplayAsleep }
     private var display: NSRect?
+    private var textCheck: (time: Double, mouse: NSPoint) = (0, .zero)
     private lazy var shortcut = Shortcut { [weak self] in self?.togglePause() }
+    private var settingsWindow: NSWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        settings.register(defaults: ["size": 1, "color": 0, "sounds": false, "hideInFullScreen": true, "shortcut": 1])
-
-        window = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
-        window.isOpaque = false
-        window.backgroundColor = .clear
-        window.hasShadow = false
-        window.ignoresMouseEvents = true
-        window.level = .screenSaver
-        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-        do { renderer = try Renderer() } catch {
+        Key.migrate(settings)
+        settings.register(defaults: Key.defaults)
+        do { pet = try Pet() } catch {
             let alert = NSAlert()
             alert.messageText = "Pulpo can't draw on this Mac"
             alert.informativeText = error.localizedDescription
             alert.runModal()
             return NSApp.terminate(nil)
         }
-        view = MetalView(device: renderer.device)
-        window.contentView = view
 
         // Mouse monitors need no privacy permission. Keyboard ones would.
         NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp, .rightMouseDown, .otherMouseDown, .scrollWheel]) { [weak self] in
@@ -57,42 +47,46 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let workspace = NSWorkspace.shared.notificationCenter
         workspace.addObserver(self, selector: #selector(appWillLaunch), name: NSWorkspace.willLaunchApplicationNotification, object: nil)
         workspace.addObserver(self, selector: #selector(appDidLaunch), name: NSWorkspace.didLaunchApplicationNotification, object: nil)
-        workspace.addObserver(self, selector: #selector(checkFullScreen), name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        workspace.addObserver(self, selector: #selector(checkSurroundings), name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        workspace.addObserver(self, selector: #selector(checkSurroundings), name: NSWorkspace.didActivateApplicationNotification, object: nil)
         workspace.addObserver(self, selector: #selector(checkMotion), name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
         workspace.addObserver(self, selector: #selector(displaySlept), name: NSWorkspace.screensDidSleepNotification, object: nil)
         workspace.addObserver(self, selector: #selector(displayWoke), name: NSWorkspace.screensDidWakeNotification, object: nil)
         // Not every game or slide show gets its own Space, and the pointer may change displays.
-        Timer.scheduledTimer(timeInterval: 1, target: self, selector: #selector(checkFullScreen), userInfo: nil, repeats: true).tolerance = 0.3
-        let menus = DistributedNotificationCenter.default()
-        menus.addObserver(self, selector: #selector(menuOpened), name: .init("com.apple.HIToolbox.beginMenuTrackingNotification"),
-                          object: nil, suspensionBehavior: .deliverImmediately)
-        menus.addObserver(self, selector: #selector(menuClosed), name: .init("com.apple.HIToolbox.endMenuTrackingNotification"),
-                          object: nil, suspensionBehavior: .deliverImmediately)
-        menus.addObserver(self, selector: #selector(screenLocked), name: .init("com.apple.screenIsLocked"), object: nil, suspensionBehavior: .deliverImmediately)
-        menus.addObserver(self, selector: #selector(screenUnlocked), name: .init("com.apple.screenIsUnlocked"), object: nil, suspensionBehavior: .deliverImmediately)
+        Timer.scheduledTimer(timeInterval: 1, target: self, selector: #selector(checkSurroundings), userInfo: nil, repeats: true).tolerance = 0.3
+        let others = DistributedNotificationCenter.default()
+        for (name, action) in [("com.apple.HIToolbox.beginMenuTrackingNotification", #selector(menuOpened)),
+                               ("com.apple.HIToolbox.endMenuTrackingNotification", #selector(menuClosed)),
+                               ("com.apple.screenIsLocked", #selector(screenLocked)), ("com.apple.screenIsUnlocked", #selector(screenUnlocked))] {
+            others.addObserver(self, selector: action, name: .init(name), object: nil, suspensionBehavior: .deliverImmediately)
+        }
         octopus.onClip = { [weak self] in self?.playSound(for: $0) }
 
-        link = view.displayLink(target: self, selector: #selector(frame))
+        link = pet.view.displayLink(target: self, selector: #selector(frame))
         link.add(to: .main, forMode: .common)
         status.button?.title = "🐙"
         status.button?.setAccessibilityLabel("Pulpo")
         checkMotion()
-        _ = shortcut.use(settings.integer(forKey: "shortcut"))
         apply()
+        NotificationCenter.default.addObserver(self, selector: #selector(settingsChanged), name: UserDefaults.didChangeNotification, object: nil)
         octopus.play(.wave)
     }
 
+    // MARK: What happens around it
+
     @objc private func checkMotion() { octopus.isCalm = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
-    @objc private func checkFullScreen() {
+    /// Hides in full screen and in apps the user chose.
+    @objc private func checkSurroundings() {
         guard !paused, !isLocked, !isDisplayAsleep else { return }
-        var now = false
-        if settings.bool(forKey: "hideInFullScreen"),
+        let front = NSWorkspace.shared.frontmostApplication
+        var now = front?.bundleIdentifier.map((settings.stringArray(forKey: Key.hiddenApps) ?? []).contains) ?? false
+        if !now, settings.bool(forKey: Key.fullScreen),
            let screen = NSScreen.screens.first(where: { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) })?.frame {
-            now = ScreenWindow.isFullScreen(ScreenWindow.all(), on: screen, front: NSWorkspace.shared.frontmostApplication?.processIdentifier)
+            now = ScreenWindow.isFullScreen(ScreenWindow.all(), on: screen, front: front?.processIdentifier)
         }
-        guard now != isFullScreen else { return }
-        isFullScreen = now
+        guard now != isDisturbing else { return }
+        isDisturbing = now
         if !now { octopus.appear() }
         showOrHide()
     }
@@ -106,15 +100,14 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func showOrHide() {
         if isHidden { menuClosed() }
         link.isPaused = isHidden
-        if isHidden { window.orderOut(nil) } else { window.orderFrontRegardless() }
+        pet.show(!isHidden, inCaptures: settings.bool(forKey: Key.captures))
     }
 
     private func handle(_ event: NSEvent) {
         guard !isHidden else { return }
         switch event.type {
         case .leftMouseDown:
-            let onText = NSCursor.currentSystem?.image.tiffRepresentation == NSCursor.iBeam.image.tiffRepresentation
-            press = (NSEvent.mouseLocation, NSPasteboard(name: .drag).changeCount, onText)
+            press = (NSEvent.mouseLocation, NSPasteboard(name: .drag).changeCount, isPointerOnText())
             octopus.click()
         case .leftMouseUp: press = nil
         case .rightMouseDown: octopus.squirtInk()
@@ -125,8 +118,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private func isPointerOnText() -> Bool {
+        NSCursor.currentSystem?.image.tiffRepresentation == NSCursor.iBeam.image.tiffRepresentation
+    }
+
     private func playSound(for clip: Clip) {
-        guard settings.bool(forKey: "sounds") else { return }
+        guard settings.bool(forKey: Key.sounds) else { return }
         switch clip {
         case .tap: Sounds.play(sounds.pop)
         case .ink: Sounds.play(sounds.ink)
@@ -143,12 +140,14 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         perform(#selector(appDidLaunch), with: nil, afterDelay: 12)
     }
 
+    @objc private func appDidLaunch() { octopus.isBusy = false }
+
     @objc private func menuOpened() {
         guard !isHidden else { return }
         octopus.menuOpened()
         // The menu appears a moment after this, and submenus come and go.
         menuTimer?.invalidate()
-        menuTimer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in 
+        menuTimer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
             self?.octopus.menus = ScreenWindow.all().filter(\.isMenu).map {
                 (V2(Float($0.frame.minX), Float($0.frame.minY)), V2(Float($0.frame.maxX), Float($0.frame.maxY)))
             }
@@ -164,8 +163,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         octopus.menuClosed()
     }
 
-    @objc private func appDidLaunch() { octopus.isBusy = false }
-
     /// Dragging a file, picture or text fills the drag pasteboard. Moving a window or selecting text does not.
     /// A selection starts with the text pointer.
     private func currentDrag(_ mouse: NSPoint) -> Drag {
@@ -179,27 +176,19 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let display = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) {
             if let old = self.display, old != display.frame {
                 octopus.changeDisplay()
-                checkFullScreen()
+                checkSurroundings()
             }
             self.display = display.frame
             let screen = display.visibleFrame
             octopus.bounds = (V2(Float(screen.minX), Float(screen.minY)), V2(Float(screen.maxX), Float(screen.maxY)))
         }
-        let elapsed = Float(link.timestamp - lastFrame)
+        if link.timestamp - textCheck.time > 0.3 && mouse != textCheck.mouse {
+            textCheck = (link.timestamp, mouse)
+            octopus.isOnText = settings.bool(forKey: Key.fades) && isPointerOnText()
+        }
+        octopus.step(Float(link.timestamp - lastFrame), pointer: V2(Float(mouse.x), Float(mouse.y)), drag: currentDrag(mouse))
         lastFrame = link.timestamp
-        octopus.step(elapsed, pointer: V2(Float(mouse.x), Float(mouse.y)), drag: currentDrag(mouse))
-
-        // Windows sit on whole points. The drawing makes up for the rest, so slow steps stay smooth.
-        let half = window.frame.width / 2
-        let corner = octopus.position * octopus.size - Float(half)
-        let origin = NSPoint(x: CGFloat(corner.x.rounded()), y: CGFloat(corner.y.rounded()))
-        if window.frame.origin != origin { window.setFrameOrigin(origin) }
-        if window.alphaValue != CGFloat(octopus.opacity) { window.alphaValue = CGFloat(octopus.opacity) }
-        var look = octopus.look
-        look.view.x = (corner.x.rounded() - corner.x) / octopus.size
-        look.view.y = (corner.y.rounded() - corner.y) / octopus.size
-        view.fit(scale: window.backingScaleFactor)
-        renderer.draw(octopus.solid, octopus.clear, look, to: view.metal)
+        pet.draw()
 
         let rate = min(octopus.frameRate, ProcessInfo.processInfo.isLowPowerModeEnabled ? 60 : 120)
         if link.preferredFrameRateRange.preferred != rate {
@@ -207,88 +196,100 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    // MARK: Menu
+    // MARK: Settings and menu
 
-    private func apply() {
-        let size = Self.sizes[min(max(settings.integer(forKey: "size"), 0), Self.sizes.count - 1)].1
-        let side = CGFloat(Octopus.reach * size * 2)
-        octopus.fullSize = size
-        octopus.tint = Self.colors[min(max(settings.integer(forKey: "color"), 0), Self.colors.count - 1)].1
-        window.setContentSize(NSSize(width: side, height: side))
+    @objc private func settingsChanged() {
+        // Settings can change several times in a row and on any thread.
+        DispatchQueue.main.async { [self] in
+            NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(apply), object: nil)
+            perform(#selector(apply), with: nil, afterDelay: 0, inModes: [.common])
+        }
+    }
+
+    @objc private func apply() {
+        pet.resize(Float(min(max(settings.double(forKey: Key.scale), 0.5), 2.5)))
+        octopus.tint = Self.colors[min(max(settings.integer(forKey: Key.color), 0), Self.colors.count - 1)].1
+        octopus.pace = Float(settings.double(forKey: Key.speed))
+        octopus.seat = Float(settings.double(forKey: Key.distance))
+        octopus.sleepDelay = settings.double(forKey: Key.nap)
+        octopus.menuSize = Float(settings.double(forKey: Key.menuSize))
+        octopus.napsInCorner = settings.bool(forKey: Key.corner)
+        octopus.ignored = Set(Reaction.allCases.filter { settings.object(forKey: $0.key) as? Bool == false })
+        shortcut.use(key: settings.integer(forKey: Key.shortcutKey), modifiers: settings.integer(forKey: Key.shortcutModifiers))
         showOrHide()
+        checkSurroundings()
         status.button?.appearsDisabled = paused
-        status.menu = makeMenu()
+        if status.menu == nil {
+            status.menu = NSMenu()
+            status.menu!.delegate = self
+        }
     }
 
-    private func makeMenu() -> NSMenu {
-        func item(_ title: String, _ action: Selector, tag: Int = 0, on: Bool = false) -> NSMenuItem {
-            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
-            item.target = self
-            item.tag = tag
+    static func name(of bundle: String) -> String {
+        NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle)
+            .map { FileManager.default.displayName(atPath: $0.path).replacingOccurrences(of: ".app", with: "") } ?? bundle
+    }
+
+    /// Built each time it opens, so it always shows the current state.
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        func add(_ title: String, to target: NSMenu, on: Bool = false, _ action: @escaping () -> Void) {
+            let item = ActionItem(title: title, action: action)
             item.state = on ? .on : .off
-            return item
+            target.addItem(item)
         }
-        func submenu(_ title: String, _ names: [String], _ key: String, _ action: Selector) -> NSMenuItem {
-            let parent = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-            parent.submenu = NSMenu()
-            for (i, name) in names.enumerated() {
-                parent.submenu!.addItem(item(name, action, tag: i, on: settings.integer(forKey: key) == i))
+        func submenu(_ title: String) -> NSMenu {
+            let item = NSMenuItem(title: title, action: nil, keyEquivalent: ""), sub = NSMenu()
+            item.submenu = sub
+            menu.addItem(item)
+            return sub
+        }
+        let shortcutName = settings.string(forKey: Key.shortcutName) ?? ""
+        add((paused ? "Resume" : "Pause") + (shortcutName.isEmpty ? "" : "   " + shortcutName), to: menu) { [self] in togglePause() }
+        if let front = NSWorkspace.shared.frontmostApplication, let id = front.bundleIdentifier, id != Bundle.main.bundleIdentifier {
+            let apps = settings.stringArray(forKey: Key.hiddenApps) ?? [], isOn = apps.contains(id)
+            add("Hide in \(front.localizedName ?? id)", to: menu, on: isOn) { [self] in
+                settings.set(isOn ? apps.filter { $0 != id } : apps + [id], forKey: Key.hiddenApps)
             }
-            return parent
         }
-        let menu = NSMenu()
-        menu.addItem(item(paused ? "Resume" : "Pause", #selector(togglePause)))
         menu.addItem(.separator())
-        menu.addItem(submenu("Pause Shortcut", Shortcut.choices.map(\.name), "shortcut", #selector(pickShortcut)))
-        menu.addItem(submenu("Colour", Self.colors.map(\.0), "color", #selector(pickColor)))
-        menu.addItem(submenu("Size", Self.sizes.map(\.0), "size", #selector(pickSize)))
-        menu.addItem(item("Sounds", #selector(toggleSounds), on: settings.bool(forKey: "sounds")))
-        menu.addItem(item("Hide in Full Screen", #selector(toggleFullScreen), on: settings.bool(forKey: "hideInFullScreen")))
-        loginItem = item("Start at Login", #selector(toggleLogin))
-        menu.addItem(loginItem)
-        menu.delegate = self
+        let colors = submenu("Colour"), color = settings.integer(forKey: Key.color)
+        for (i, choice) in Self.colors.enumerated() { add(choice.0, to: colors, on: i == color) { [self] in settings.set(i, forKey: Key.color) } }
+        let sizes = submenu("Size"), scale = settings.double(forKey: Key.scale)
+        for (name, value) in Self.sizes { add(name, to: sizes, on: abs(value - scale) < 0.01) { [self] in settings.set(value, forKey: Key.scale) } }
+        let hasSounds = settings.bool(forKey: Key.sounds)
+        add("Sounds", to: menu, on: hasSounds) { [self] in settings.set(!hasSounds, forKey: Key.sounds) }
         menu.addItem(.separator())
-        menu.addItem(NSMenuItem(title: "Quit Pulpo", action: #selector(NSApplication.terminate), keyEquivalent: "q"))
-        return menu
+        add("Settings…", to: menu) { [self] in showSettings() }
+        add("Quit Pulpo", to: menu) { NSApp.terminate(nil) }
     }
 
-    /// Login items can also be changed in System Settings, so look every time.
-    func menuNeedsUpdate(_ menu: NSMenu) { loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off }
+    private func togglePause() { paused.toggle(); apply() }
 
-    @objc private func toggleLogin() {
-        let login = SMAppService.mainApp
-        do {
-            if login.status == .enabled { try login.unregister() } else { try login.register() }
-        } catch where login.status != .requiresApproval {
-            NSApp.activate(ignoringOtherApps: true)
-            NSAlert(error: error).runModal()
-        } catch {}
-        // Turned off in System Settings before, so only the user can allow it again.
-        if login.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
-    }
-
-    @objc private func toggleFullScreen() {
-        settings.set(!settings.bool(forKey: "hideInFullScreen"), forKey: "hideInFullScreen")
-        checkFullScreen()
-        apply()
-    }
-
-    @objc private func togglePause() { paused.toggle(); apply() }
-    @objc private func pickShortcut(_ item: NSMenuItem) {
-        if shortcut.use(item.tag) {
-            settings.set(item.tag, forKey: "shortcut")
-        } else {
-            _ = shortcut.use(settings.integer(forKey: "shortcut"))
-            let alert = NSAlert()
-            alert.messageText = "\(item.title) is not available"
-            alert.informativeText = "Another app may already use this shortcut."
-            NSApp.activate(ignoringOtherApps: true)
-            alert.runModal()
+    private func showSettings() {
+        if settingsWindow == nil {
+            settingsWindow = NSWindow(contentViewController: NSHostingController(rootView: SettingsView()))
+            settingsWindow!.title = "Pulpo Settings"
+            settingsWindow!.styleMask = [.titled, .closable]
+            settingsWindow!.isReleasedWhenClosed = false
+            settingsWindow!.center()
         }
-        apply()
+        NSApp.activate(ignoringOtherApps: true)
+        settingsWindow!.makeKeyAndOrderFront(nil)
+    }
+}
+
+/// A menu item that runs a closure.
+private final class ActionItem: NSMenuItem {
+    private let run: () -> Void
+
+    init(title: String, action: @escaping () -> Void) {
+        run = action
+        super.init(title: title, action: #selector(fire), keyEquivalent: "")
+        target = self
     }
 
-    @objc private func pickColor(_ item: NSMenuItem) { settings.set(item.tag, forKey: "color"); apply() }
-    @objc private func pickSize(_ item: NSMenuItem) { settings.set(item.tag, forKey: "size"); apply() }
-    @objc private func toggleSounds() { settings.set(!settings.bool(forKey: "sounds"), forKey: "sounds"); apply() }
+    required init(coder: NSCoder) { fatalError("not used") }
+
+    @objc private func fire() { run() }
 }

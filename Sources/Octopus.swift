@@ -32,11 +32,18 @@ enum Drag { case none, push, tow, select }
 /// Meshes are built around its own position, so its window moves with it, not with the pointer.
 final class Octopus {
     static let reach: Float = 145          // half the window side
-    static let sleepDelay = 20.0
     static let slapReach: Float = 78       // how far away it can hit the click point
     private static let joints = 12
 
-    var fullSize: Float = 1                // chosen in the menu
+    // Chosen in the settings
+    var fullSize: Float = 1
+    var menuSize: Float = 0.5              // share of the full size while a menu is open
+    var pace: Float = 1                    // how fast it follows
+    var seat: Float = 44                   // how far from the pointer it sits
+    var sleepDelay = 20.0
+    var napsInCorner = false
+    var ignored: Set<Reaction> = []
+
     private(set) var size: Float = 1 {     // smaller while a menu is open
         didSet {
             let change = oldValue / size
@@ -50,7 +57,9 @@ final class Octopus {
     var bounds: (low: V2, high: V2)?       // the screen it should stay on, in points
     var menus: [(low: V2, high: V2)] = []  // open menus and submenus, in points
     var isCalm = false                     // Reduce Motion: fades from place to place, no wild moves
-    private(set) var opacity: Float = 1
+    var isOnText = false                   // the pointer is over text, so do not hide what you read
+    var opacity: Float { presence * fade }
+    private var presence: Float = 1, fade: Float = 1
     var isBusy = false                     // keeps juggling while an app starts
     var onClip: ((Clip) -> Void)?
     private(set) var solid = Mesh(), clear = Mesh()
@@ -67,6 +76,7 @@ final class Octopus {
     private var side: Float = 1            // which side of the pointer it sits on
     private var noticing: Float = 0        // short pause before it follows
     private var isStrolling = false
+    private var home: V2?, napPointer = V2.zero   // the corner it naps in and where the pointer was then, in points
     private var pounceUntil = -1.0
     private var pushDirection = V2(1, 0)
     private var menuSpot: V2?              // where a menu opened, in points
@@ -110,7 +120,7 @@ final class Octopus {
         return clip != nil || time - lastActive < 1.5 ? 60 : 30
     }
 
-    private var wantedSize: Float { menuSpot == nil ? fullSize : fullSize * 0.5 }
+    private var wantedSize: Float { menuSpot == nil ? fullSize : fullSize * menuSize }
     private var speed: Float { simd_length(velocity) }
     private var jet: Float { lastDrag == .none ? ramp(750, 1150, speed) : 0 }
     private var bound: Float { lastDrag == .none ? ramp(150, 260, speed) * (1 - jet) : 0 }
@@ -172,7 +182,7 @@ final class Octopus {
 
     func click() {
         wake()
-        guard menuSpot == nil else { return }   // choosing a menu item
+        guard menuSpot == nil, !ignored.contains(.click) else { return }   // choosing a menu item
         clickPoint = pointer
         clicks = clicks.filter { time - $0 < 1.3 } + [time]
         if clicks.count >= 5 { clicks = []; play(.cheer); return }
@@ -191,21 +201,23 @@ final class Octopus {
 
     func squirtInk() {
         wake()
+        guard !ignored.contains(.ink) else { return }
         clickPoint = pointer
         if menuSpot == nil { play(.ink) } else if !isCalm { inkWaits = true; onClip?(.ink) }
     }
-    func twirl() { wake(); play(.twirl) }
+    func twirl() { wake(); if !ignored.contains(.twirl) { play(.twirl) } }
 
     /// `points` is how far the page moved on screen.
     func scroll(_ points: Float) {
         wake()
-        guard menuSpot == nil, !isCalm else { return }
+        guard menuSpot == nil, !isCalm, !ignored.contains(.climb) else { return }
         climb = 1
         climbPhase -= simd_clamp(points * 0.035, -0.9, 0.9)
         kelpTravel -= points / size
     }
 
     func volumeChanged(to volume: Float, muted: Bool) {
+        guard !ignored.contains(.volume) else { return }
         wake()
         loudness = volume
         let next: Clip = muted || volume == 0 ? .hush : .sing
@@ -224,7 +236,7 @@ final class Octopus {
         onClip?(next)
     }
 
-    private func wake() { lastActive = time; nextFidget = time + 3.5; isAsleep = false }
+    private func wake() { home = nil; lastActive = time; nextFidget = time + 3.5; isAsleep = false }
 
     // MARK: Simulation
 
@@ -233,8 +245,8 @@ final class Octopus {
         let dt = simd_clamp(frameTime, 0.001, 0.07)
         time += Double(dt)
         var drag = menuSpot == nil ? wantedDrag : .none   // press, slide and release also picks menu items
-        if isCalm && drag != .select { drag = .none }
-        if !isCalm { opacity = 1 }
+        if isCalm && drag != .select || drag == .push && ignored.contains(.push) || drag == .tow && ignored.contains(.dangle) { drag = .none }
+        if !isCalm { presence = 1 }
         if size != wantedSize && !isCalm {
             let next = mix(size, wantedSize, 1 - exp(-dt * 12))
             size = abs(next - wantedSize) < 0.004 ? wantedSize : next
@@ -242,7 +254,7 @@ final class Octopus {
         pointer = screenPointer / size
         let pointerMoved = pointer - (lastPointer ?? pointer)
         lastPointer = pointer
-        if !isPlaced { isPlaced = true; position = pointer + V2(44, -12) }
+        if !isPlaced { isPlaced = true; position = pointer + V2(seat, -12) }
         pointerSpeed = simd_mix(pointerSpeed, pointerMoved / dt, V2(repeating: 1 - exp(-dt * 12)))
         // Small moves do not wake it. It wakes when you leave, click or scroll.
         if pointerMoved != .zero && !isAsleep { wake() }
@@ -254,12 +266,12 @@ final class Octopus {
             drag = .none
         } else { selectedFrom = nil }
 
-        if clip != .dizzy, let strength = shake.add(dx: pointerMoved.x * size, at: time) {
+        if clip != .dizzy, !ignored.contains(.shake), let strength = shake.add(dx: pointerMoved.x * size, at: time) {
             wake()
             play(strength == .hard ? .dizzy : .shimmer)
         }
         if let running = clip, time - clipStart >= Double(running.seconds) { clip = nil }
-        if clip == nil && isBusy && !isMoving && !isCalm { play(.juggle); wake() }
+        if clip == nil && isBusy && !isMoving && !isCalm && !ignored.contains(.launch) { play(.juggle); wake() }
 
         if inkWaits && !menus.isEmpty && !isMoving {
             inkWaits = false
@@ -280,6 +292,7 @@ final class Octopus {
         sleepiness = mix(sleepiness, isAsleep ? 1 : 0, ease(3))
         settled = mix(settled, !isMoving && time - arrived > 1.2 ? 1 : 0, ease(isMoving ? 12 : 2.5))
         climb *= exp(-dt * 2.2)
+        fade = mix(fade, isOnText && !isMoving && time - lastActive > 1.5 ? 0.4 : 1, ease(4))
         for _ in 0..<4 {
             squashSpeed += (-squash * 260 - squashSpeed * 13) * dt / 4
             squash = simd_clamp(squash + squashSpeed * dt / 4, -0.3, 0.3)
@@ -310,12 +323,13 @@ final class Octopus {
             eagerness = 13
             isMoving = true
         case .none, .select:
-            if menuSpot == nil && abs(aim.x) > 50 && !isStrolling { side = aim.x > 0 ? -1 : 1 }
+            if menuSpot == nil && abs(aim.x) > seat + 6 && !isStrolling { side = aim.x > 0 ? -1 : 1 }
             if let bounds {
-                if pointer.x - 44 < bounds.low.x / size + 34 { side = 1 }
-                if pointer.x + 44 > bounds.high.x / size - 34 { side = -1 }
+                if pointer.x - seat < bounds.low.x / size + 34 { side = 1 }
+                if pointer.x + seat > bounds.high.x / size - 34 { side = -1 }
             }
-            goal = menuSpot.map { menuSeat($0) / size } ?? pointer + V2(side * 44, -12)
+            goal = menuSpot.map { menuSeat($0) / size } ?? home.map { $0 / size } ?? pointer + V2(side * seat, -12)
+            eagerness *= pace
             if let start = selectedFrom {
                 // Behind the selection, away from the lines that come next.
                 goal = pointer + V2(pointer.x < start.x ? 44 : -44, pointer.y > start.y + 10 ? -50 : 46)
@@ -330,7 +344,7 @@ final class Octopus {
             }
             if !isMoving && menuSpot == nil {
                 // Follow when you leave, and step aside when you point at something underneath it.
-                let isWrong = selectedFrom == nil ? distance > 92 || distance < 26 : distance < 60
+                let isWrong = home != nil ? simd_distance(pointer * size, napPointer) > 60 : selectedFrom == nil ? distance > seat + 48 || distance < 26 : distance < 60
                 noticing = isWrong ? noticing + dt : 0
                 if noticing > 0.12 {
                     noticing = 0
@@ -347,8 +361,8 @@ final class Octopus {
             // Fade out, wait until the pointer rests, fade in beside it.
             velocity = .zero
             if size != wantedSize { isMoving = true }
-            opacity = simd_clamp(opacity + (isMoving ? -dt : dt) / 0.2, 0, 1)
-            if isMoving && opacity == 0 {
+            presence = simd_clamp(presence + (isMoving ? -dt : dt) / 0.2, 0, 1)
+            if isMoving && presence == 0 {
                 if size != wantedSize { size = wantedSize }
                 else if simd_length(pointerSpeed) < 60 {
                     position = goal
@@ -394,15 +408,22 @@ final class Octopus {
     private func rest() {
         guard !isMoving, !isAsleep, lastDrag == .none, menuSpot == nil else { return }
         let quiet = time - lastActive
-        if quiet > Self.sleepDelay {
+        if quiet > sleepDelay {
+            if napsInCorner && home == nil, let bounds {
+                let center = (bounds.low + bounds.high) / 2, here = position * size
+                home = V2(here.x < center.x ? bounds.low.x : bounds.high.x, bounds.low.y)
+                napPointer = pointer * size
+                isMoving = true
+                return
+            }
             isAsleep = true
             clip = nil
         } else if clip == nil && time > nextFidget && quiet > 2.5 {
             nextFidget = time + .random(in: 4...7)
             // The last thing before a nap is always a yawn.
-            if quiet > Self.sleepDelay - 5 { play(.yawn) }
-            else if Int.random(in: 0..<4) == 0 { stroll() }
-            else { play(Clip.idle.randomElement()!) }
+            if quiet > sleepDelay - 5 { play(.yawn) }
+            else if Int.random(in: 0..<4) == 0 { if !ignored.contains(.strolls) { stroll() } }
+            else if !ignored.contains(.gestures) { play(Clip.idle.randomElement()!) }
         }
     }
 

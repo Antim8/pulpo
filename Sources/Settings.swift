@@ -1,0 +1,215 @@
+import Carbon.HIToolbox
+import ServiceManagement
+import SwiftUI
+
+/// Names of the stored settings.
+enum Key {
+    static let scale = "scale", color = "color", speed = "speed", distance = "distance", nap = "nap", menuSize = "menuSize"
+    static let sounds = "sounds", fullScreen = "hideInFullScreen", captures = "showInCaptures", hiddenApps = "hiddenApps"
+    static let fades = "fadesOverText", corner = "napsInCorner"
+    static let shortcutKey = "shortcutKey", shortcutModifiers = "shortcutModifiers", shortcutName = "shortcutName"
+
+    static let defaults: [String: Any] = [
+        scale: 1.1, color: 0, speed: 1.0, distance: 44.0, nap: 20.0, menuSize: 0.5, sounds: false, fullScreen: true, captures: true,
+        hiddenApps: [String](), fades: true, corner: false,
+        shortcutKey: kVK_ANSI_P, shortcutModifiers: controlKey | optionKey | cmdKey, shortcutName: "⌃⌥⌘P",
+    ]
+
+    /// Version 1.0 stored the size as a number in a list.
+    static func migrate(_ settings: UserDefaults) {
+        if let old = settings.object(forKey: "size") as? Int {
+            settings.set([0.75, 1.1, 1.7][min(max(old, 0), 2)], forKey: scale)
+            settings.removeObject(forKey: "size")
+        }
+    }
+}
+
+/// Things the octopus reacts to, each with its own switch.
+enum Reaction: String, CaseIterable {
+    case click, ink, twirl, push, dangle, climb, shake, volume, launch, gestures, strolls
+
+    var key: String { "reaction." + rawValue }
+    var title: String {
+        switch self {
+        case .click: "Slap where you click"
+        case .ink: "Squirt ink when you right-click"
+        case .twirl: "Twirl when you middle-click"
+        case .push: "Push files you drag"
+        case .dangle: "Hold on to windows you move"
+        case .climb: "Climb kelp when you scroll"
+        case .shake: "Show off or get dizzy when you shake"
+        case .volume: "Sing when the volume changes"
+        case .launch: "Juggle while an app starts"
+        case .gestures: "Small gestures now and then"
+        case .strolls: "Stroll around the pointer"
+        }
+    }
+}
+
+struct SettingsView: View {
+    var body: some View {
+        TabView {
+            GeneralSettings().tabItem { Label("General", systemImage: "gearshape") }
+            BehaviourSettings().tabItem { Label("Behaviour", systemImage: "hare") }
+            AppSettings().tabItem { Label("Apps", systemImage: "square.grid.2x2") }
+        }
+        .formStyle(.grouped)
+        .frame(width: 480, height: 560)
+    }
+}
+
+private struct GeneralSettings: View {
+    @AppStorage(Key.scale) private var scale = 1.1
+    @AppStorage(Key.color) private var color = 0
+    @AppStorage(Key.sounds) private var sounds = false
+    @AppStorage(Key.captures) private var captures = true
+    @State private var login = SMAppService.mainApp.status == .enabled
+    @State private var problem: String?
+
+    var body: some View {
+        Form {
+            Section("Looks") {
+                Slider(value: $scale, in: 0.5...2.5) { Text("Size") }
+                Picker("Colour", selection: $color) {
+                    ForEach(App.colors.indices, id: \.self) { Text(App.colors[$0].0) }
+                }
+            }
+            Section {
+                Toggle("Sounds", isOn: $sounds)
+                Toggle("Start at login", isOn: Binding { login } set: { setLogin($0) })
+                Toggle("Show in screenshots, recordings and video calls", isOn: $captures)
+                ShortcutRow()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            login = SMAppService.mainApp.status == .enabled   // may have changed in System Settings
+        }
+        .alert("Could not change the login item", isPresented: Binding { problem != nil } set: { _ in problem = nil }) {} message: { Text(problem ?? "") }
+    }
+
+    private func setLogin(_ on: Bool) {
+        let item = SMAppService.mainApp
+        do {
+            if on { try item.register() } else { try item.unregister() }
+        } catch {
+            if item.status != .requiresApproval { problem = error.localizedDescription }
+        }
+        // Turned off in System Settings before, so only the user can allow it again.
+        if on && item.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+        login = item.status == .enabled
+    }
+}
+
+private struct ShortcutRow: View {
+    @AppStorage(Key.shortcutKey) private var key = 0
+    @AppStorage(Key.shortcutModifiers) private var modifiers = 0
+    @AppStorage(Key.shortcutName) private var name = ""
+    @State private var monitor: Any?
+
+    var body: some View {
+        LabeledContent("Pause and resume") {
+            Button(monitor != nil ? "Press the keys…" : name.isEmpty ? "Record Shortcut" : name) { monitor == nil ? record() : stop() }
+            if !name.isEmpty { Button("Clear") { stop(); (modifiers, name) = (0, "") } }
+        }
+        .onDisappear(perform: stop)
+    }
+
+    private func record() {
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            if Int(event.keyCode) == kVK_Escape { stop() }
+            if let new = Shortcut.read(event) {
+                (key, modifiers, name) = new
+                stop()
+            }
+            return nil
+        }
+    }
+
+    private func stop() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+    }
+}
+
+private struct BehaviourSettings: View {
+    @AppStorage(Key.speed) private var speed = 1.0
+    @AppStorage(Key.distance) private var distance = 44.0
+    @AppStorage(Key.nap) private var nap = 20.0
+    @AppStorage(Key.menuSize) private var menuSize = 0.5
+    @AppStorage(Key.fades) private var fades = true
+    @AppStorage(Key.corner) private var corner = false
+
+    var body: some View {
+        Form {
+            Section("Following") {
+                Slider(value: $speed, in: 0.4...2) { Text("Speed") }
+                Slider(value: $distance, in: 44...130) { Text("Distance from the pointer") }
+                Slider(value: $menuSize, in: 0.3...1) { Text("Size beside open menus") }
+                Toggle("Turn see-through beside text you read", isOn: $fades)
+            }
+            Section("Napping") {
+                Picker("Nap after", selection: $nap) {
+                    Text("10 seconds").tag(10.0)
+                    Text("20 seconds").tag(20.0)
+                    Text("1 minute").tag(60.0)
+                    Text("5 minutes").tag(300.0)
+                    Text("Never").tag(Double.infinity)
+                }
+                Toggle("Nap in a corner of the screen", isOn: $corner)
+            }
+            Section("Reactions") {
+                ForEach(Reaction.allCases, id: \.self) { ReactionToggle(reaction: $0) }
+            }
+        }
+    }
+}
+
+private struct ReactionToggle: View {
+    let reaction: Reaction
+    @AppStorage private var isOn: Bool
+
+    init(reaction: Reaction) {
+        self.reaction = reaction
+        _isOn = AppStorage(wrappedValue: true, reaction.key)
+    }
+
+    var body: some View { Toggle(reaction.title, isOn: $isOn) }
+}
+
+private struct AppSettings: View {
+    @AppStorage(Key.fullScreen) private var fullScreen = true
+    @State private var apps = UserDefaults.standard.stringArray(forKey: Key.hiddenApps) ?? []
+
+    var body: some View {
+        Form {
+            Section { Toggle("Hide in full screen", isOn: $fullScreen) }
+            Section {
+                ForEach(apps, id: \.self) { id in
+                    LabeledContent {
+                        Button("Remove") { save(apps.filter { $0 != id }) }
+                    } label: {
+                        Label { Text(App.name(of: id)) } icon: { Image(nsImage: icon(id)).resizable().frame(width: 18, height: 18) }
+                    }
+                }
+                Button("Add App…", action: add)
+            } header: { Text("Hide in these apps") } footer: { Text("Or choose “Hide in …” in the menu while the app is in front.") }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification).receive(on: RunLoop.main)) { _ in
+            apps = UserDefaults.standard.stringArray(forKey: Key.hiddenApps) ?? []
+        }
+    }
+
+    private func icon(_ id: String) -> NSImage {
+        NSWorkspace.shared.urlForApplication(withBundleIdentifier: id).map { NSWorkspace.shared.icon(forFile: $0.path) } ?? NSImage()
+    }
+
+    private func save(_ list: [String]) { UserDefaults.standard.set(list, forKey: Key.hiddenApps) }
+
+    private func add() {
+        let panel = NSOpenPanel()
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        panel.allowedContentTypes = [.application]
+        guard panel.runModal() == .OK, let id = panel.url.flatMap({ Bundle(url: $0)?.bundleIdentifier }), !apps.contains(id) else { return }
+        save(apps + [id])
+    }
+}

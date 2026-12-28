@@ -221,7 +221,7 @@ enum Dev {
         }
         octopus.bounds = nil
         pointer = .zero
-        wait(Octopus.sleepDelay + 12)
+        wait(20 + 12)
         check(octopus.isAsleep, "it naps when nothing happens")
         pointer = V2(5, 0)
         wait(0.5)
@@ -256,14 +256,56 @@ enum Dev {
         }
         octopus.bounds = nil
 
-        // macOS accepts every shortcut on offer, and a press reaches its action.
+        // A shortcut can be recorded, and a press reaches its action.
         var presses = 0
         let shortcut = Shortcut { presses += 1 }
-        for choice in Shortcut.choices.indices { check(shortcut.use(choice), "macOS refuses the shortcut \(Shortcut.choices[choice].name)") }
+        check(shortcut.use(key: kVK_ANSI_P, modifiers: controlKey | optionKey | cmdKey), "macOS refuses the shortcut")
+        func press(_ text: String, _ flags: NSEvent.ModifierFlags) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
+                             characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: 35)!
+        }
+        check(Shortcut.read(press("p", [])) == nil && Shortcut.read(press("P", .shift)) == nil, "plain typing is not a shortcut")
+        let read = Shortcut.read(press("p", [.command, .control]))
+        check(read?.name == "⌃⌘P" && read?.modifiers == controlKey | cmdKey, "it reads the pressed shortcut")
         var event: EventRef?
         CreateEvent(nil, OSType(kEventClassKeyboard), UInt32(kEventHotKeyPressed), 0, 0, &event)
         SendEventToEventTarget(event, GetApplicationEventTarget())
         check(presses == 1, "the shortcut does nothing")
+
+        // Settings: distance, reactions, reading, napping in a corner.
+        let tuned = Octopus()
+        tuned.seat = 120
+        tuned.ignored = Set(Reaction.allCases)
+        tuned.bounds = (V2(0, 0), V2(1400, 900))
+        pointer = V2(700, 500)
+        func waitTuned(_ seconds: Double, _ drag: Drag = .none) {
+            for _ in 0..<Int(seconds * 60) { tuned.step(1 / 60, pointer: pointer, drag: drag) }
+        }
+        waitTuned(1)
+        pointer = V2(400, 500)
+        waitTuned(3)
+        check(abs(simd_distance(tuned.position, pointer) - 120) < 10 && !tuned.isMoving, "it sits as far away as you like")
+        tuned.click(); tuned.squirtInk(); tuned.twirl(); tuned.volumeChanged(to: 0.5, muted: true)
+        tuned.isBusy = true
+        waitTuned(0.5, .tow); waitTuned(0.5, .push)
+        check(tuned.clip == nil && tuned.isMoving == false, "it ignores what you turned off, but plays \(String(describing: tuned.clip))")
+        tuned.isBusy = false
+        tuned.isOnText = true
+        waitTuned(4)
+        check(tuned.opacity < 0.5, "it is see-through beside text")
+        pointer.x += 10
+        waitTuned(1)
+        check(tuned.opacity > 0.9, "it is solid again when you go on")
+        tuned.isOnText = false
+        tuned.napsInCorner = true
+        waitTuned(30)
+        check(tuned.isAsleep && tuned.position.x < 60 && tuned.position.y < 60, "it naps in the corner, but is at \(tuned.position)")
+        pointer.x += 20
+        waitTuned(1)
+        check(tuned.isAsleep, "a nudge does not wake it in the corner")
+        pointer.x += 200
+        waitTuned(3)
+        check(!tuned.isAsleep && simd_distance(tuned.position, pointer) < 130, "it comes back from the corner")
 
         // Window lists as measured on a MacBook with a notch, in AppKit coordinates.
         let screen = CGRect(x: 0, y: 0, width: 1728, height: 1117), zoomed = CGRect(x: 0, y: 0, width: 1728, height: 1084)
@@ -316,7 +358,7 @@ enum Dev {
         calm.menuClosed(); waitCalm(1.5)
         check(calm.size == 1, "with Reduce Motion it grows back")
         checkSeat("a menu")
-        waitCalm(Octopus.sleepDelay + 12)
+        waitCalm(20 + 12)
         check(calm.isAsleep, "with Reduce Motion it still naps")
         waitCalm(0.1, move: V2(100, 0)); waitCalm(1)
         checkSeat("a nap")
