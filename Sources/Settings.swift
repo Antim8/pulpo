@@ -37,7 +37,7 @@ enum Key {
 
 /// Things the octopus reacts to, each with its own switch.
 enum Reaction: String, CaseIterable {
-    case click, ink, twirl, push, dangle, climb, shake, volume, launch, typing, battery, petting, gestures, strolls
+    case click, ink, twirl, push, dangle, climb, shake, volume, launch, listening, typing, battery, petting, gestures, strolls
 
     var key: String { "reaction." + rawValue }
     var title: String {
@@ -51,6 +51,7 @@ enum Reaction: String, CaseIterable {
         case .shake: "Show off or get dizzy when you shake"
         case .volume: "Sing when the volume changes"
         case .launch: "Juggle while an app starts"
+        case .listening: "Listen while an app uses the microphone"
         case .typing: "Type along on a tiny keyboard"
         case .battery: "Get tired with a low battery"
         case .petting: "Purr when you pet it"

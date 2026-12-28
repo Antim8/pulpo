@@ -4,11 +4,11 @@
 
 A small 3D octopus that lives on your Mac's desktop. It follows your pointer at its own pace, sits down next to it, and joins in with what you do: it slaps where you click, pushes the files you drag, climbs along when you scroll, and naps when you leave it alone.
 
-![All animations side by side](docs/clips.gif)
+![Thirty animations side by side](docs/clips.gif)
 
 - **Native and small:** plain Swift and Metal, no dependencies, about 27 MB of memory.
 - **No permissions:** it never asks for Accessibility, Screen Recording or Input Monitoring.
-- **Private:** no network access, no analytics. Settings stay on your Mac. When it types along, macOS only tells it how many keys were pressed, never which.
+- **Private:** no network access, no analytics. Settings stay on your Mac. When it types along, macOS only tells it how many keys were pressed, never which. When it listens, it only knows that an app is recording; it never hears anything itself.
 
 ## Getting started
 
@@ -44,7 +44,7 @@ Pulpo has no Dock icon. Look for the 🐙 in the menu bar:
 
 Three colours adapt: *Accent Colour* follows the Mac, *Camouflage* takes the colour of the desktop picture around it, and *Your Colour* is free. The hat *On Holidays* appears only around Halloween, Christmas and New Year.
 
-Sounds are off at first. They stay silent while any app uses the microphone, for example in calls.
+Sounds are off at first. They stay silent while any app records, for example in calls.
 
 Move the app to Applications before you turn on *Start at login*.
 
@@ -65,6 +65,7 @@ Move the app to Applications before you turn on *Start at login*.
 | Select text | Moves out of the way, behind the selection |
 | Drag anything else | Holds on and dangles |
 | Move slowly back and forth over it | Purrs, with hearts |
+| Dictate or take a call | Puts on headphones and holds out a microphone while any app records |
 | Type | Types along on a tiny keyboard |
 | Shake gently / hard | Shows colour waves / turns pale and dizzy |
 | Change the volume / mute | Sings / covers its mouth |
@@ -104,7 +105,7 @@ On an M1 Pro it uses about 7 % of one CPU core when seated, 3 % when napping, 16
 | `Sources/Gallery.swift` | Window with all animations, live preview |
 | `Sources/Windows.swift` | Finds open menus and full-screen windows |
 | `Sources/Shortcut.swift` | Keyboard shortcut for pausing |
-| `Sources/Volume.swift`, `Sources/Power.swift` | Volume, microphone and battery watchers |
+| `Sources/Volume.swift`, `Sources/Microphone.swift`, `Sources/Power.swift` | Volume, microphone and battery watchers |
 | `Sources/Sounds.swift` | Sounds, computed in code |
 | `Sources/Dev.swift` | Self-test, icon and animation overview |
 
@@ -133,6 +134,7 @@ ffmpeg -y -framerate 25 -i build/frames/%03d.png -vf "scale=1080:-1:flags=lanczo
 
 ## Known limits
 
+- Reacting to the microphone needs macOS 14.2.
 - It hides within about a second after something goes full screen. It stays visible in Split View.
 - Apps that draw their own menus do not report them to macOS, so Pulpo stays big there.
 - *Camouflage* reads only the desktop pictures that come with macOS. With your own picture it uses a light or dark grey, because reading it could make macOS ask for permission.

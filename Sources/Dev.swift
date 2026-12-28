@@ -40,6 +40,7 @@ enum Dev {
             clip("Wave", .wave), clip("Look around", .look), clip("Scratch", .scratch), clip("Play rock", .rock),
             Demo(name: "Nap", seconds: 4, half: 100, warmUp: 28), clip("Wake up", .wake),
             Demo(name: "Types along", seconds: 4) { o, t, frame in if t < 2.8 && frame % 3 == 0 { o.type(1) }; return .zero },
+            Demo(name: "Listens (microphone in use)", seconds: 4) { o, t, frame in if frame == 8 { o.listen(true) }; if frame == 80 { o.listen(false) }; return .zero },
             clip("Purr (petting)", .purr), clip("Charged (power cable)", .spark),
             Demo(name: "Hunts a shrimp", seconds: 4, half: 130) { o, _, frame in if frame == 5 { o.feed() }; return .zero },
             Demo(name: "Hides in a shell", seconds: 5) { o, _, frame in if frame == 5 { o.toy(.hide) }; return .zero },
@@ -373,6 +374,32 @@ enum Dev {
         check(kept[Key.scale] as? Double == 1.7 && kept[Key.color] as? Int == 3 && kept["size"] == nil, "it keeps the settings of early builds")
         check(NSColor(hex: "#12AB9F").hex == "#12AB9F" && NSColor(hex: "nonsense").hex == "#FF7369", "colours survive being stored")
         check(!Backdrop.isReadable("/Users/me/Documents/a.png") && Backdrop.isReadable("/System/Library/Desktop Pictures/a.heic"), "it never reads private pictures")
+
+        // Listening while an app uses the microphone.
+        let ear = Octopus()
+        ear.bounds = (V2(0, 0), V2(1400, 900))
+        pointer = V2(700, 500)
+        func waitEar(_ seconds: Double, _ each: () -> Void = {}) {
+            for _ in 0..<Int(seconds * 60) { ear.step(1 / 60, pointer: pointer, drag: .none); checkInside(ear, "Listening"); each() }
+        }
+        waitEar(2)
+        let bare = ear.solid.vertices.count
+        ear.listen(true)
+        waitEar(1)
+        check(ear.solid.vertices.count > bare, "it puts on headphones when an app listens")
+        waitEar(100) { check(!ear.isAsleep && ear.clip == nil && !ear.isMoving, "it listens quietly") }
+        waitEar(60)
+        check(ear.isAsleep, "it may nap in long meetings")
+        ear.listen(false)
+        ear.ignored = [.gestures, .strolls]
+        pointer = V2(1000, 300)
+        waitEar(6)
+        check(ear.solid.vertices.count == bare, "it takes the headphones off again")
+        ear.ignored = Set(Reaction.allCases)
+        waitEar(4)
+        ear.listen(true)
+        waitEar(1)
+        check(ear.solid.vertices.count == bare, "it does not listen when you turn that off")
 
         // A friend keeps off the pointer and the first octopus, follows it, and answers.
         let first = Octopus(), friend = Octopus()

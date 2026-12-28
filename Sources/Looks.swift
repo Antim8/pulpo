@@ -123,6 +123,28 @@ enum Toy {
         return mesh
     }()
 
+    /// Fits over the head, its middle between the ears.
+    static let headphones: Mesh = {
+        var mesh = Mesh()
+        let dark = V4(0.24, 0.25, 0.32, 1), ball = Mesh.ball(lit: true)
+        let band = (0...16).map { let a = Float($0) / 16 * .pi; return V3(cos(a) * 21, sin(a) * 17.5, 0) }
+        mesh.addTube(band, band.map { _ in 1.5 }, sides: 8, color: dark, lit: true)
+        for way: Float in [-1, 1] {
+            mesh.add(ball, at: V3(way * 20, -1, 0), scale: V3(3, 6.5, 6.5), tint: V4(0.93, 0.94, 0.97, 1))
+            mesh.add(ball, at: V3(way * 22, -1, 0), scale: V3(2.6, 5, 5), tint: dark)
+        }
+        return mesh
+    }()
+
+    /// Stands on the origin, about 24 high.
+    static let microphone: Mesh = {
+        var mesh = Mesh()
+        mesh.addTube([V3(0, -4, 0), V3(0, 6, 0), V3(0, 13, 0)], [1.7, 2.1, 2.8], sides: 12, color: V4(0.24, 0.25, 0.32, 1), lit: true)
+        mesh.addTube([V3(0, 12, 0), V3(0, 13.5, 0)], [3.3, 3.3], sides: 12, color: V4(1, 0.78, 0.2, 1), lit: true)
+        mesh.add(.ball(lit: true), at: V3(0, 17.5, 0), scale: V3(repeating: 5), tint: V4(0.72, 0.75, 0.82, 1))
+        return mesh
+    }()
+
     static let jarGlass: Mesh = {
         var mesh = Mesh()
         mesh.addTube([V3(0, 0, 0), V3(0, 1, 0), V3(0, 15, 0), V3(0, 17, 0), V3(0, 19, 0)], [7, 8, 8, 6.4, 6.4], sides: 20, color: V4(0.75, 0.93, 1, 0.38))

@@ -98,6 +98,7 @@ final class Octopus {
     private var clicks: [Double] = []
     private var strokes: [Double] = [], stroke = V2.zero   // petting: turns of a slow pointer on its head
     private var snack: V2?, snackAge: Float = 0            // a shrimp on the desktop, in points
+    private var listensSince: Double?, headset: Float = 0, holding: Float = 0   // headphones on, microphone in hand
     private var lastKey = -10.0, typing: Float = 0, strikes = [Float](repeating: 0, count: 4), keyArm = 0
     private var loudness: Float = 0.5
 
@@ -248,6 +249,13 @@ final class Octopus {
         onSound?(.type)
     }
 
+    /// An app started or stopped using the microphone.
+    func listen(_ isOn: Bool) {
+        listensSince = isOn ? time : nil
+        if isOn && !ignored.contains(.listening) { wake() }
+    }
+    private var isListening: Bool { listensSince != nil && !ignored.contains(.listening) }
+
     func charged() { guard !ignored.contains(.battery) else { return }; wake(); play(.spark) }
 
     /// Drops a shrimp nearby, which it hunts.
@@ -365,6 +373,8 @@ final class Octopus {
         climb *= exp(-dt * 2.2)
         fade = mix(fade, isOnText && !isMoving && time - lastPointed > 1.5 ? 0.4 : 1, ease(4))
         typing = mix(typing, time - lastKey < 1.3 && !isMoving && clip == nil && menuSpot == nil ? 1 : 0, ease(9))
+        headset = mix(headset, isListening ? 1 : 0, ease(9))
+        holding = mix(holding, isListening && !isMoving && !isAsleep && clip == nil && menuSpot == nil && typing < 0.1 ? 1 : 0, ease(9))
         for i in strikes.indices { strikes[i] *= exp(-dt * 13) }
         if snack != nil { snackAge += dt }
         shownTint = simd_mix(shownTint ?? tint, tint, V3(repeating: ease(4)))
@@ -527,6 +537,7 @@ final class Octopus {
     private func rest() {
         guard !isMoving, !isAsleep, lastDrag == .none, menuSpot == nil else { return }
         let quiet = time - lastActive
+        if isListening && time - listensSince! < 120 { return }   // all ears; in long meetings it may nap
         if quiet > sleepDelay {
             if napsInCorner && home == nil, let bounds {
                 let center = (bounds.low + bounds.high) / 2, here = position * size
@@ -541,7 +552,7 @@ final class Octopus {
             nextFidget = time + .random(in: 4...7)
             // The last thing before a nap is always a yawn.
             if quiet > sleepDelay - 5 || isTired && Bool.random() { play(.yawn) }
-            else if isFocused { return }
+            else if isFocused || isListening { return }
             else if Int.random(in: 0..<4) == 0 { if !ignored.contains(.strolls) { stroll() } }
             else if !ignored.contains(.gestures) { play(Clip.idle.randomElement()!) }
         }
@@ -645,6 +656,17 @@ final class Octopus {
             p.gaze = simd_mix(p.gaze, V2(0, -1.3), V2(repeating: typing))
             p.pitch += 0.1 * typing
         }
+        // Listen: hold out a microphone, look at you and nod.
+        if holding > 0.02 {
+            p.reach(micSide > 0 ? Pose.right : Pose.left, micSide * 23, -11, 27, holding)
+            p.gaze *= 1 - holding * 0.8
+            p.roll += micSide * 0.1 * holding
+            if !isCalm { p.pitch += max(sin(t * 2.6), 0) * 0.13 * holding }
+            if holding > 0.8 && !isCalm && time > nextBubble {
+                nextBubble = time + 0.7
+                emit(.ring, V4(0.45, 0.75, 1, 0.7), at: V3(micSide * 26, 7, 34), velocity: .zero, life: 0.8, from: 4, to: 11)
+            }
+        }
         if isTired {
             p.pale = 0.45
             p.squash -= 0.05
@@ -667,6 +689,8 @@ final class Octopus {
         return p
     }
 
+    /// The microphone is on the side away from the pointer.
+    private var micSide: Float { pointer.x > position.x ? -1 : 1 }
     private var climbing: Float { min(climb * 1.6, 1) * (1 - max(jet, bound)) * (1 - max(pushing, towing)) }
     /// The kelp hangs on the side away from the pointer, so it does not cover what you read.
     private var kelpX: Float { pointer.x > position.x ? -27 : 27 }
@@ -743,6 +767,7 @@ final class Octopus {
         if let mesh = hat.mesh {
             solid.add(mesh, at: body + facing.act(V3(-4, 17.5, 1) * scale), turn: facing * simd_quatf(angle: 0.2, axis: V3(0, 0, 1)), scale: V3(repeating: 1 + p.puff))
         }
+        if headset > 0.02 { solid.add(Toy.headphones, at: body + facing.act(V3(0, 4, -1) * scale), turn: facing, scale: scale * mix(1.5, 1, headset) * min(headset * 3, 1)) }
         addProps(body, t)
         addToys(body, t)
         updateParticles(moved, dt)
@@ -835,6 +860,9 @@ final class Octopus {
                     key(x, 4 - Float(row) * 4, 2, 1.5, 1, isDown ? V4(shownTint ?? tint, 1) : V4(1, 1, 1, 1))
                 }
             }
+        }
+        if holding > 0.02 {
+            solid.add(Toy.microphone, at: body + V3(micSide * 23, -12, 32), turn: simd_quatf(angle: -micSide * 0.2, axis: V3(0, 0, 1)), scale: V3(repeating: holding))
         }
         if let snack {
             // Falls down, then wriggles.

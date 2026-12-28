@@ -19,6 +19,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
     private var friend: Pet?
     private var volume: Volume!
     private var power: Power!
+    private var microphone: Microphone!
     private var charger: Bool?
     private var focusEnd: Date?, breakEnd: Date?
     private var keys: UInt32 = 0
@@ -52,6 +53,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
             guard let self, !isHidden else { return }
             octopus.volumeChanged(to: level, muted: muted)
         }
+        microphone = Microphone { [weak self] in self?.octopus.listen($0) }
         power = Power { [weak self] level, isOnPower in
             guard let self else { return }
             octopus.isTired = !isOnPower && level <= 20 && !octopus.ignored.contains(.battery)
@@ -75,7 +77,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
             others.addObserver(self, selector: action, name: .init(name), object: nil, suspensionBehavior: .deliverImmediately)
         }
         octopus.onSound = { [weak self] sound in
-            guard let self, settings.bool(forKey: Key.sounds), !Volume.isMicrophoneInUse else { return }
+            guard let self, settings.bool(forKey: Key.sounds), !microphone.isInUse else { return }
             sounds.play(sound)
         }
 
