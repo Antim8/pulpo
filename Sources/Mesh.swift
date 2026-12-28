@@ -1,0 +1,116 @@
+import simd
+
+typealias V2 = SIMD2<Float>
+typealias V3 = SIMD3<Float>
+typealias V4 = SIMD4<Float>
+
+func mix(_ a: Float, _ b: Float, _ t: Float) -> Float { a + (b - a) * t }
+/// 0 below `a`, 1 above `b`, smooth in between.
+func ramp(_ a: Float, _ b: Float, _ x: Float) -> Float { simd_smoothstep(a, b, x) }
+
+/// Same memory layout as `V` in the shader.
+struct Vertex {
+    var position: V4   // w: 1 = skin (lit and tinted), 0 = flat colour
+    var normal: V4
+    var color: V4
+}
+
+/// Everything on screen is built from tubes, balls and stars.
+struct Mesh {
+    var vertices: [Vertex] = []
+    var indices: [UInt32] = []
+
+    mutating func clear() {
+        vertices.removeAll(keepingCapacity: true)
+        indices.removeAll(keepingCapacity: true)
+    }
+
+    mutating func addTube(_ points: [V3], _ radii: [Float], sides: Int, color: V4 = V4(repeating: 1), skin: Bool = false) {
+        let start = UInt32(vertices.count), last = points.count - 1
+        var side = V3.zero
+        for k in 0...last {
+            let a = max(k - 1, 0), b = min(k + 1, last)
+            let span = points[b] - points[a]
+            let length = max(simd_length(span), 1e-4)
+            let tangent = length > 1e-4 ? span / length : V3(0, 1, 0)
+            if k == 0 { side = simd_cross(tangent, abs(tangent.z) < 0.9 ? V3(0, 0, 1) : V3(0, 1, 0)) }
+            // Carry the previous ring's frame along, so the tube never twists.
+            side = simd_normalize(side - tangent * simd_dot(side, tangent) + V3(1e-6, 0, 0))
+            let up = simd_cross(tangent, side)
+            let slope = (radii[b] - radii[a]) / length
+            for j in 0...sides {
+                let angle = Float(j) / Float(sides) * 2 * .pi
+                let radial = side * cos(angle) + up * sin(angle)
+                vertices.append(Vertex(position: V4(points[k] + radial * radii[k], skin ? 1 : 0),
+                                       normal: V4(simd_normalize(radial - tangent * slope), 0), color: color))
+            }
+        }
+        let row = UInt32(sides + 1)
+        for k in 0..<UInt32(last) {
+            for j in 0..<UInt32(sides) {
+                let a = start + k * row + j
+                indices += [a, a + 1, a + row, a + 1, a + row + 1, a + row]
+            }
+        }
+    }
+
+    /// A skin tube with a round tip, which reaches one end radius past the last point.
+    mutating func addArm(_ points: [V3], from r0: Float, to r1: Float) {
+        var p = points
+        var r = points.indices.map { mix(r0, r1, pow(Float($0) / Float(points.count - 1), 0.8)) }
+        let end = points[points.count - 1]
+        let direction = simd_normalize(end - points[points.count - 2] + V3(0, 0, 1e-4))
+        for u: Float in [0.45, 0.75, 0.93, 1] {
+            p.append(end + direction * r1 * u)
+            r.append(r1 * (1 - u * u).squareRoot())
+        }
+        addTube(p, r, sides: 12, skin: true)
+    }
+
+    /// Adds a transformed copy of another mesh. `tint` multiplies its colours.
+    mutating func add(_ other: Mesh, at offset: V3, turn: simd_quatf = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1),
+                      scale: V3 = V3(repeating: 1), tint: V4 = V4(repeating: 1)) {
+        let start = UInt32(vertices.count)
+        let m = simd_float3x3(turn)
+        for v in other.vertices {
+            let p = V3(v.position.x, v.position.y, v.position.z), n = V3(v.normal.x, v.normal.y, v.normal.z)
+            vertices.append(Vertex(position: V4(offset + m * (p * scale), v.position.w),
+                                   normal: V4(simd_normalize(m * (n / scale)), 0), color: v.color * tint))
+        }
+        for i in other.indices { indices.append(start + i) }
+    }
+
+    static func tube(_ points: [V3], _ radius: Float, _ color: V4) -> Mesh {
+        var mesh = Mesh()
+        mesh.addTube(points, points.map { _ in radius }, sides: 8, color: color)
+        return mesh
+    }
+
+    /// Unit ball, a tube whose radius follows a half circle.
+    static func ball(sides: Int = 16, skin: Bool = false) -> Mesh {
+        var mesh = Mesh()
+        let angles = (0...sides / 2).map { Float($0) / Float(sides / 2) * .pi }
+        mesh.addTube(angles.map { V3(0, -cos($0), 0) }, angles.map { sin($0) }, sides: sides, skin: skin)
+        return mesh
+    }
+
+    static let ring = tube((0...28).map { let a = Float($0) / 28 * 2 * .pi; return V3(cos(a), sin(a), 0) }, 0.12, V4(repeating: 1))
+
+    static let star: Mesh = {
+        var mesh = Mesh()
+        let center = Vertex(position: V4(0, 0, 0.3, 0), normal: V4(0, 0, 1, 0), color: V4(repeating: 1))
+        mesh.vertices = [center] + (0..<10).map { k in
+            let a = Float(k) / 10 * 2 * .pi + .pi / 2, r: Float = k % 2 == 0 ? 1 : 0.5
+            return Vertex(position: V4(cos(a) * r, sin(a) * r, 0, 0), normal: V4(0, 0, 1, 0), color: V4(1, 1, 1, 1))
+        }
+        for k in 0..<UInt32(10) { mesh.indices += [0, k + 1, (k + 1) % 10 + 1] }
+        return mesh
+    }()
+
+    static let note: Mesh = {
+        var mesh = tube([V3(0.8, 0, 0), V3(0.8, 3.2, 0)], 0.22, V4(repeating: 1))
+        mesh.add(tube([V3(0.8, 3.2, 0), V3(1.6, 2.5, 0), V3(1.8, 1.6, 0)], 0.28, V4(repeating: 1)), at: .zero)
+        mesh.add(ball(), at: .zero, scale: V3(1.05, 0.8, 0.5))
+        return mesh
+    }()
+}

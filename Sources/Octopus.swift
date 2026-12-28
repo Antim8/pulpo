@@ -1,0 +1,713 @@
+import simd
+
+/// Counts quick left-right reversals of the pointer. Wide ones are a hard shake.
+struct ShakeDetector {
+    enum Strength { case gentle, hard }
+    private var turns: [(time: Double, travel: Float)] = []
+    private var direction: Float = 0
+    private var travel: Float = 0
+
+    mutating func add(dx: Float, at time: Double) -> Strength? {
+        guard dx != 0 else { return nil }
+        if dx.sign == direction.sign {
+            travel += abs(dx)
+        } else {
+            if travel > 25 { turns.append((time, travel)) }
+            direction = dx
+            travel = abs(dx)
+        }
+        turns.removeAll { time - $0.time > 1 }
+        guard turns.count >= 5 else { return nil }
+        let average = turns.reduce(0) { $0 + $1.travel } / Float(turns.count)
+        turns = []
+        return average > 170 ? .hard : .gentle
+    }
+}
+
+/// What you are dragging: a file or other item it can push, or something it can only hold on to.
+enum Drag { case none, push, tow }
+
+/// An octopus that lives on the desktop next to the pointer. It decides itself when to follow,
+/// how fast, and where to sit. Lengths are model units; `size` converts them to screen points.
+/// Meshes are built around its own position, so its window moves with it, not with the pointer.
+final class Octopus {
+    static let reach: Float = 145          // half the window side
+    static let sleepDelay = 20.0
+    static let slapReach: Float = 78       // how far away it can hit the click point
+    private static let joints = 12
+
+    var fullSize: Float = 1                // chosen in the menu
+    private(set) var size: Float = 1 {     // smaller while a menu is open
+        didSet {
+            let change = oldValue / size
+            position *= change
+            clickPoint *= change
+            velocity *= change
+            lastPointer? *= change
+        }
+    }
+    var tint = V3(1, 0.45, 0.42)
+    var bounds: (low: V2, high: V2)?       // the screen it should stay on, in points
+    var isBusy = false                     // keeps juggling while an app starts
+    var onClip: ((Clip) -> Void)?
+    private(set) var solid = Mesh(), clear = Mesh()
+    private(set) var look = Renderer.Look()
+    private(set) var position = V2.zero    // on the desktop
+    private(set) var isMoving = false, isAsleep = false
+    private(set) var clip: Clip?
+
+    // Where it is and where it wants to go
+    private var time = 0.0
+    private var lastPointer: V2?, isPlaced = false
+    private var pointer = V2.zero, pointerSpeed = V2.zero
+    private var velocity = V2.zero
+    private var side: Float = 1            // which side of the pointer it sits on
+    private var noticing: Float = 0        // short pause before it follows
+    private var isStrolling = false
+    private var pounceUntil = -1.0
+    private var pushDirection = V2(1, 0)
+    private var menuSpot: V2?              // where a menu opened, in points
+    private var lastDrag = Drag.none
+
+    // What it is doing
+    private var clipStart = 0.0, lastActive = 0.0, arrived = 0.0, nextFidget = 4.0, nextEmit = 0.0
+    private var clickPoint = V2.zero, slapArm = Pose.left
+    private var shake = ShakeDetector()
+    private var clicks: [Double] = []
+    private var loudness: Float = 0.5
+
+    // Animation state
+    private var squash: Float = 0, squashSpeed: Float = 0
+    private var towing: Float = 0, pushing: Float = 0, sleepiness: Float = 0, settled: Float = 0
+    private var climb: Float = 0, climbPhase: Float = 0, kelpTravel: Float = 0
+    private var gait: Float = 0
+    private var shown = Pose()
+    private var arms = [[V3]](repeating: [], count: Pose.armCount)
+    private var feet = [Foot](repeating: Foot(), count: Pose.armCount)
+    private var particles: [Particle] = []
+
+    /// An arm tip that stays planted on the desktop until the body has moved on.
+    private struct Foot { var at = V2.zero, from = V2.zero; var step: Float = 1 }
+
+    private struct Particle {
+        enum Shape { case ring, ball, star, note }
+        var shape: Shape, color: V4, position: V3, velocity: V2
+        var life: Float, from: Float, to: Float
+        var age: Float = 0
+    }
+
+    /// Fast while it moves, slower when it sits, to save battery.
+    var frameRate: Float {
+        if isMoving || size != wantedSize || climb > 0.1 || clip == .tap { return 120 }
+        if isAsleep { return 15 }
+        return clip != nil || time - lastActive < 1.5 ? 60 : 30
+    }
+
+    private var wantedSize: Float { menuSpot == nil ? fullSize : fullSize * 0.5 }
+    private var speed: Float { simd_length(velocity) }
+    private var jet: Float { lastDrag == .none ? ramp(750, 1150, speed) : 0 }
+    private var bound: Float { lastDrag == .none ? ramp(150, 260, speed) * (1 - jet) : 0 }
+    private var crawl: Float { lastDrag == .tow ? 0 : ramp(8, 50, speed) * (1 - bound) * (1 - jet) }
+
+    // MARK: Reactions
+
+    /// Shrinks and sits on the free side of the menu until it closes.
+    func menuOpened() {
+        guard isPlaced else { return }
+        wake()
+        menuSpot = pointer * size
+        pounceUntil = -1
+        isMoving = true
+        // Menus open to the right of the pointer, or to the left when the screen ends there.
+        // shortcut: 260 points is a typical menu width, look up the real menu window if he sits on wide ones
+        side = bounds.map { menuSpot!.x + 260 > $0.high.x } == true ? 1 : -1
+    }
+
+    func menuClosed() { menuSpot = nil; wake() }
+
+    func click() {
+        wake()
+        guard menuSpot == nil else { return }   // choosing a menu item
+        clickPoint = pointer
+        clicks = clicks.filter { time - $0 < 1.3 } + [time]
+        if clicks.count >= 5 { clicks = []; play(.cheer); return }
+        guard clip != .cheer else { return }
+        // Too far away: leap over first, slap on arrival.
+        if simd_distance(position, pointer) < Self.slapReach { slap() } else { pounceUntil = time + 1.2 }
+    }
+
+    private func slap() {
+        pounceUntil = -1
+        // Fast clicks alternate between two arms, like drumming.
+        slapArm = clickPoint.x < position.x ? (slapArm == Pose.left ? Pose.frontLeft : Pose.left)
+                                            : (slapArm == Pose.right ? Pose.frontRight : Pose.right)
+        play(.tap)
+    }
+
+    func squirtInk() { wake(); clickPoint = pointer; play(.ink) }
+    func twirl() { wake(); play(.twirl) }
+
+    /// `points` is how far the page moved on screen.
+    func scroll(_ points: Float) {
+        wake()
+        guard menuSpot == nil else { return }
+        climb = 1
+        climbPhase -= simd_clamp(points * 0.035, -0.9, 0.9)
+        kelpTravel -= points / size
+    }
+
+    func volumeChanged(to volume: Float, muted: Bool) {
+        wake()
+        loudness = volume
+        let next: Clip = muted || volume == 0 ? .hush : .sing
+        // Keep singing while the volume is still moving, instead of starting over.
+        if clip == .sing && next == .sing { clipStart = max(clipStart, time - 0.3) } else { play(next) }
+    }
+
+    /// Walks around the pointer and sits down on the other side.
+    func stroll() { side = -side; isStrolling = true; isMoving = true }
+
+    func play(_ next: Clip) {
+        clip = next
+        clipStart = time
+        nextEmit = time + (next == .tap ? 0.13 : 0.15)
+        onClip?(next)
+    }
+
+    private func wake() { lastActive = time; nextFidget = time + 3.5; isAsleep = false }
+
+    // MARK: Simulation
+
+    /// Advances one frame and rebuilds the meshes. `pointer` is in screen points.
+    func step(_ frameTime: Float, pointer screenPointer: V2, drag wantedDrag: Drag) {
+        let dt = simd_clamp(frameTime, 0.001, 0.07)
+        time += Double(dt)
+        let drag = menuSpot == nil ? wantedDrag : .none   // press, slide and release also picks menu items
+        if size != wantedSize {
+            let next = mix(size, wantedSize, 1 - exp(-dt * 12))
+            size = abs(next - wantedSize) < 0.004 ? wantedSize : next
+        }
+        pointer = screenPointer / size
+        let pointerMoved = pointer - (lastPointer ?? pointer)
+        lastPointer = pointer
+        if !isPlaced { isPlaced = true; position = pointer + V2(44, -12) }
+        pointerSpeed = simd_mix(pointerSpeed, pointerMoved / dt, V2(repeating: 1 - exp(-dt * 12)))
+        // Small moves do not wake it. It wakes when you leave, click or scroll.
+        if pointerMoved != .zero && !isAsleep { wake() }
+        if drag != .none { wake() }
+
+        if clip != .dizzy, let strength = shake.add(dx: pointerMoved.x * size, at: time) {
+            wake()
+            play(strength == .hard ? .dizzy : .shimmer)
+        }
+        if let running = clip, time - clipStart >= Double(running.seconds) { clip = nil }
+        if clip == nil && isBusy && !isMoving { play(.juggle); wake() }
+
+        let before = position
+        travel(drag, dt)
+        rest()
+        if lastDrag == .push && drag == .none { play(.proud) }
+        lastDrag = drag
+
+        func ease(_ rate: Float) -> Float { 1 - exp(-dt * rate) }
+        towing = mix(towing, drag == .tow ? 1 : 0, ease(10))
+        pushing = mix(pushing, drag == .push ? 1 : 0, ease(10))
+        sleepiness = mix(sleepiness, isAsleep ? 1 : 0, ease(3))
+        settled = mix(settled, !isMoving && time - arrived > 1.2 ? 1 : 0, ease(isMoving ? 12 : 2.5))
+        climb *= exp(-dt * 2.2)
+        for _ in 0..<4 {
+            squashSpeed += (-squash * 260 - squashSpeed * 13) * dt / 4
+            squash = simd_clamp(squash + squashSpeed * dt / 4, -0.3, 0.3)
+        }
+        build(settle(into: currentPose(dt), dt), moved: position - before, dt)
+    }
+
+    /// Decides where to go and moves there at its own pace.
+    private func travel(_ drag: Drag, _ dt: Float) {
+        let aim = pointer - position, distance = simd_length(aim)
+        var goal: V2, eagerness: Float = 5.5
+        switch drag {
+        case .push:
+            // Get behind the thing, seen from where it is going, and push.
+            if lastDrag != .push { pushDirection = V2(aim.x < 0 ? -1 : 1, 0) }
+            let hand = simd_length(pointerSpeed)
+            if hand > 40 {
+                // Turn step by step, so it runs around the thing instead of through it.
+                let way = pointerSpeed / hand, d = pushDirection
+                let angle = atan2(d.x * way.y - d.y * way.x, simd_dot(d, way)) * (1 - exp(-dt * 7))
+                pushDirection = simd_normalize(V2(d.x * cos(angle) - d.y * sin(angle), d.x * sin(angle) + d.y * cos(angle)))
+            }
+            goal = pointer - pushDirection * 50 + V2(0, -3)
+            eagerness = 11
+            isMoving = true
+        case .tow:
+            goal = pointer + V2(side * 12, -42)
+            eagerness = 13
+            isMoving = true
+        case .none:
+            if menuSpot == nil && abs(aim.x) > 50 && !isStrolling { side = aim.x > 0 ? -1 : 1 }
+            if let bounds {
+                if pointer.x - 44 < bounds.low.x / size + 34 { side = 1 }
+                if pointer.x + 44 > bounds.high.x / size - 34 { side = -1 }
+            }
+            goal = (menuSpot.map { $0 / size } ?? pointer) + V2(side * 44, -12)
+            if time < pounceUntil {
+                eagerness = 13
+                isMoving = true
+                if distance < 60 { slap() }
+            } else if isStrolling {
+                eagerness = 2.4
+                goal.y -= min(abs(goal.x - position.x), 60) * 0.7   // walk around the pointer, not over it
+            }
+            if !isMoving && menuSpot == nil {
+                // Follow when you leave, and step aside when you point at something underneath it.
+                noticing = distance > 92 || distance < 26 ? noticing + dt : 0
+                if noticing > 0.12 {
+                    noticing = 0
+                    isMoving = true
+                    if isAsleep { play(.wake) }
+                    wake()
+                }
+            }
+        }
+        if let bounds { goal = simd_clamp(goal, bounds.low / size + 34, bounds.high / size - 34) }
+
+        if isMoving && clip != .dizzy {
+            let gap = goal - position, left = simd_length(gap)
+            if drag == .none && left < 3 {
+                isMoving = false
+                isStrolling = false
+                arrived = time
+                velocity = .zero
+                squashSpeed = -4
+            } else if left > 0.01 {
+                let pace = min(max(left * eagerness, 45), 3000, left / dt)
+                velocity = simd_mix(velocity, gap / left * pace, V2(repeating: 1 - exp(-dt * (drag == .none ? 9 : 18))))
+            }
+        }
+        if !isMoving || clip == .dizzy { velocity *= exp(-dt * 14) }
+        // Steps and hops come in surges, not at one even speed.
+        gait += dt * mix(mix(7, 14, ramp(0, 150, speed)), 17, bound)
+        position += velocity * dt * (1 + 0.5 * sin(gait) * bound)
+    }
+
+    /// What it does when nothing happens.
+    private func rest() {
+        guard !isMoving, !isAsleep, lastDrag == .none, menuSpot == nil else { return }
+        let quiet = time - lastActive
+        if quiet > Self.sleepDelay {
+            isAsleep = true
+            clip = nil
+        } else if clip == nil && time > nextFidget && quiet > 2.5 {
+            nextFidget = time + .random(in: 4...7)
+            // The last thing before a nap is always a yawn.
+            if quiet > Self.sleepDelay - 5 { play(.yawn) }
+            else if Int.random(in: 0..<4) == 0 { stroll() }
+            else { play(Clip.idle.randomElement()!) }
+        }
+    }
+
+    /// Blends the continuous states, then puts the running clip on top.
+    private func currentPose(_ dt: Float) -> Pose {
+        var p = Pose()
+        let t = Float(time)
+        let aim = pointer - position
+        let heading = speed > 1 ? velocity / speed : V2.zero
+        let lean = simd_quatf(angle: -shown.roll, axis: V3(0, 0, 1))
+        /// A spot on the desktop, seen from the body as it currently leans.
+        func local(_ spot: V2, _ z: Float) -> V3 {
+            var offset = lean.act(V3(spot.x - shown.shift.x, spot.y - shown.shift.y - shown.hop, 0))
+            let length = simd_length(offset)
+            if length > Self.slapReach { offset *= Self.slapReach / length }   // arms only stretch so far
+            return V3(offset.x, offset.y, z)
+        }
+
+        // Sit: breathe and watch the pointer.
+        let calm = 1 - max(jet, bound, crawl)
+        p.squash = sin(t * mix(2.4, 1.4, sleepiness)) * mix(0.02, 0.045, sleepiness)
+        p.roll = sin(t * 1.2) * 0.03
+        if simd_length(aim) > 1 { p.gaze = simd_normalize(aim) * 1.4 }
+        p.yaw = simd_clamp(aim.x / 90, -0.6, 0.6) * calm
+        p.pitch -= simd_clamp(aim.y / 200, -0.15, 0.25) * calm
+
+        // Crawl: face the way it goes. The feet do the rest.
+        p.yaw += simd_clamp(heading.x * 0.85, -0.85, 0.85) * (1 - calm) * (1 - jet)
+        p.hop += abs(sin(gait * 0.5)) * 2 * crawl
+        p.squash += sin(gait) * 0.03 * crawl
+
+        // Hop: arms push off together, trail in the air, spread for the landing.
+        let air = max(sin(gait), 0)
+        p.hop += air * 15 * bound
+        p.squash += (air * 0.2 - 0.09) * bound
+        p.arms(mix(35, 17, air), mix(9, 25, air), mix(8, 3, air), bound)
+        p.roll -= heading.x * mix(0.08, 0.24, cos(gait) * 0.5 + 0.5) * bound
+
+        // Jet: the mantle leads, the arms pump and stream behind.
+        if jet > 0.01 {
+            let pump = sin(gait)
+            var angle = atan2(-heading.x, heading.y)
+            // Going down can tip over either side; stay on the current one.
+            if abs(angle) > 2.5 && angle.sign != shown.roll.sign { angle = -angle }
+            p.roll += simd_clamp(angle, -2.1, 2.1) * jet
+            p.arms(mix(9, 20, pump * 0.5 + 0.5), 26, 3, jet)
+            p.squash += (0.12 - pump * 0.07) * jet
+            if time > nextEmit && jet > 0.6 {
+                nextEmit = time + 0.05
+                emit(.ring, V4(0.6, 0.86, 1, 0.8), at: V3(-heading.x * 26, -heading.y * 26, -20),
+                     velocity: V2(.random(in: -18...18), .random(in: -18...18)), life: 0.6, from: 1, to: .random(in: 2...4))
+            }
+        }
+
+        // Push: lean in with stretched arms, eyes squeezed shut while it is hard work.
+        if pushing > 0.02 {
+            let d = pushDirection, across = V2(-d.y, d.x)
+            let pair = abs(d.x) < 0.3 ? (Pose.frontLeft, Pose.frontRight) : d.x > 0 ? (Pose.right, Pose.frontRight) : (Pose.left, Pose.frontLeft)
+            let upper: Float = d.x < 0 ? -1 : 1
+            for (arm, offset) in [(pair.0, 9 * upper), (pair.1, -8 * upper)] {
+                p.reach[arm] = Pose.Reach(point: local(aim - d * 20 + across * offset, 15), weight: pushing, bulge: V3(0, -5, 8))
+            }
+            let effort = ramp(20, 160, speed) * pushing
+            p.shift += d * sin(gait) * 2.5 * effort
+            p.roll -= d.x * mix(0.12, 0.38, effort) * pushing
+            p.yaw += d.x * 0.35 * pushing
+            p.squash += sin(gait) * 0.06 * effort - 0.05 * pushing
+            if effort > 0.4 { p.eyes = .strain }
+        }
+
+        // Tow: hold on to the pointer and dangle.
+        if towing > 0.02 {
+            for (arm, x, y) in [(Pose.left, Float(-4), Float(-5)), (Pose.frontLeft, -5, -11), (Pose.right, 5, -8)] {
+                p.reach[arm] = Pose.Reach(point: local(aim + V2(x, y), 15), weight: towing, bulge: V3(x < 0 ? -13 : 13, 8, 6))
+            }
+            p.arms(17, 24, 8, towing)
+            p.roll += simd_clamp(-velocity.x / 900, -0.6, 0.6) * towing
+            if towing > 0.5 { p.eyes = .wide }
+        }
+
+        // Climb: hand over hand on a strand of kelp that scrolls with the page.
+        let grab = climbing
+        if grab > 0.02 {
+            let x = kelpX
+            for (arm, phase) in [(x < 0 ? Pose.left : Pose.right, Float(0)), (x < 0 ? Pose.frontLeft : Pose.frontRight, .pi)] {
+                p.reach(arm, x, 4 + 20 * sin(climbPhase + phase), 14 + 5 * cos(climbPhase + phase), grab)
+            }
+            p.shift += V2(x * 0.22, 8 + sin(climbPhase * 2) * 3) * grab
+            p.roll += (-x / 27 * 0.16 + sin(climbPhase) * 0.09) * grab
+            p.yaw += x / 27 * 0.5 * grab
+            p.arms(16, 24, 9, grab)
+        }
+
+        // Settle and nap: sink down and tuck the arms in.
+        p.arms(mix(24, 15, sleepiness), mix(12, 8, sleepiness), mix(9, 4, sleepiness), settled)
+        p.shift.y -= settled * 3 + sleepiness * 3
+        p.squash -= settled * 0.05 + sleepiness * 0.08
+        p.pitch += sleepiness * 0.14
+        p.wave = mix(1, 0.3, max(settled * 0.7, sleepiness))
+        if isAsleep { p.eyes = .closed }
+
+        if let clip {
+            let seconds = Float(time - clipStart)
+            p.apply(clip, min(seconds / clip.seconds, 1), seconds, loudness: loudness, aim: local(clickPoint - position, 14), arm: slapArm)
+            emitDuring(clip)
+        }
+        return p
+    }
+
+    private var climbing: Float { min(climb * 1.6, 1) * (1 - max(jet, bound)) * (1 - max(pushing, towing)) }
+    /// The kelp hangs on the side away from the pointer, so it does not cover what you read.
+    private var kelpX: Float { pointer.x > position.x ? -27 : 27 }
+
+    /// Moves the visible pose towards the wanted one, so clips never snap.
+    private func settle(into p: Pose, _ dt: Float) -> Pose {
+        let old = shown
+        shown = p
+        func follow(_ path: WritableKeyPath<Pose, Float>, _ rate: Float) {
+            shown[keyPath: path] = mix(old[keyPath: path], p[keyPath: path], 1 - exp(-dt * rate))
+        }
+        for path in [\Pose.yaw, \.pitch, \.roll] { follow(path, 14) }
+        for path in [\Pose.squash, \.puff, \.spread, \.sag, \.curl, \.shift.x, \.shift.y, \.hop] { follow(path, 30) }
+        for path in [\Pose.shimmer, \.pale, \.stone, \.gaze.x, \.gaze.y] { follow(path, 10) }
+        return shown
+    }
+
+    // MARK: Building the meshes
+
+    private func build(_ p: Pose, moved: V2, _ dt: Float) {
+        solid.clear()
+        clear.clear()
+        let t = Float(time)
+        let body = V3(p.shift.x, p.shift.y + p.hop, 0)
+        let lean = simd_quatf(angle: p.roll, axis: V3(0, 0, 1))
+        let facing = lean * simd_quatf(angle: p.yaw + p.turn, axis: V3(0, 1, 0)) * simd_quatf(angle: p.pitch, axis: V3(1, 0, 0))
+        let tall = 1 + p.squash + squash, wide = 1 - (p.squash + squash) * 0.5
+        let scale = V3(wide, tall, wide) * (1 + p.puff)
+
+        // The shadow stays on the ground and gets smaller and fainter the higher it hops.
+        let height = simd_clamp(p.hop / 26, 0, 0.7)
+        clear.add(Self.shadow, at: V3(p.shift.x, -27, -110), scale: V3((p.spread + 7) * (1 - height * 0.5), 9 * (1 - height * 0.5), 1),
+                  tint: V4(1, 1, 1, (1 - height) * (1 - max(jet, towing, climbing))))
+
+        solid.add(Self.bulb, at: body, turn: facing, scale: scale)
+        addFace(p, body, facing, scale)
+
+        let count = Float(Pose.armCount), walking = max(crawl, 0)
+        for i in 0..<Pose.armCount {
+            let angle = (Float(i) + 0.5) / count * 2 * .pi + .pi / 2 - p.yaw * 0.6 - p.turn
+            let out = V3(cos(angle), 0, sin(angle)), across = V3(-sin(angle), 0, cos(angle))
+            let phase = Float(i) * 1.7
+            let home = V2(out.x * p.spread, -9 - p.sag + p.curl - out.z * p.spread * 0.3)
+            let foot = walk(i, home, moved, walking, dt)
+            var goals: [V3] = []
+            for k in 0..<Self.joints {
+                let s = Float(k) / Float(Self.joints - 1)
+                var q = out * mix(8, p.spread, s) * wide
+                q += across * sin(t * 2.3 + phase - s * 4) * 4 * s * p.wave * (1 - walking)
+                q.y = -9 * tall - p.sag * s + p.curl * s * s * s + cos(t * 1.9 + phase - s * 3) * 2 * s * p.wave * (1 - walking)
+                q.y -= q.z * 0.3   // look slightly down on the ring of arms
+                q += V3(foot.x, foot.y, 0) * s * s
+                if let reach = p.reach[i] {
+                    let base = out * 8 + V3(0, -9 - out.z * 2.4, 0)
+                    let middle = (base + reach.point) / 2 + reach.bulge
+                    let path = base * ((1 - s) * (1 - s)) + middle * (2 * s * (1 - s)) + reach.point * (s * s)
+                    q = simd_mix(q, path, V3(repeating: reach.weight))
+                }
+                goals.append(body + lean.act(q))
+            }
+            // Each joint chases its goal, the tip slowest. That gives follow-through for free.
+            if arms[i].isEmpty { arms[i] = goals }
+            let grip = p.reach[i]?.weight ?? 0
+            for k in 0..<Self.joints {
+                let s = Float(k) / Float(Self.joints - 1)
+                var gap = arms[i][k] - V3(moved.x, moved.y, 0) - goals[k]
+                gap *= k == 0 ? 0 : exp(-dt * mix(48, 15 + 40 * max(grip, walking), s))
+                let limit = 28 * s, length = simd_length(gap)
+                if length > limit { gap *= limit / length }
+                arms[i][k] = goals[k] + gap
+            }
+            solid.addArm(arms[i], from: 6, to: 1.7)
+        }
+        addProps(body, t)
+        updateParticles(moved, dt)
+
+        var color = simd_mix(tint, V3(0.92, 0.95, 0.86), V3(repeating: p.pale * 0.65))
+        color = simd_mix(color, V3(0.56, 0.54, 0.5), V3(repeating: p.stone * 0.9))
+        color *= simd_mix(V3(repeating: 1), V3(0.78, 0.78, 0.92), V3(repeating: sleepiness))
+        look.tint = V4(color, 1)
+        look.view = V4(0, 0, size / fullSize / Self.reach, t.truncatingRemainder(dividingBy: 1000))
+        look.effect.x = p.shimmer
+    }
+
+    /// Plants one arm tip on the desktop, and steps ahead once the body has moved past it.
+    /// Returns how far the tip is from its normal place.
+    private func walk(_ i: Int, _ home: V2, _ moved: V2, _ weight: Float, _ dt: Float) -> V2 {
+        guard weight > 0.02 else { feet[i] = Foot(at: home, from: home); return .zero }
+        feet[i].at -= moved
+        feet[i].from -= moved
+        let count = Pose.armCount
+        if feet[i].step >= 1 {
+            // Neighbours never lift at the same time.
+            let neighboursDown = feet[(i + 1) % count].step >= 1 && feet[(i + count - 1) % count].step >= 1
+            if simd_distance(feet[i].at, home) > 10 && neighboursDown { feet[i].from = feet[i].at; feet[i].step = 0 }
+        }
+        var lift: Float = 0
+        if feet[i].step < 1 {
+            feet[i].step = min(feet[i].step + dt / mix(0.17, 0.09, ramp(40, 200, speed)), 1)
+            let ahead = velocity * 0.07, length = simd_length(ahead)
+            let target = home + (length > 12 ? ahead * (12 / length) : ahead)
+            feet[i].at = simd_mix(feet[i].from, target, V2(repeating: ramp(0, 1, feet[i].step)))
+            lift = sin(.pi * feet[i].step) * 7
+        }
+        var off = feet[i].at - home
+        let length = simd_length(off)
+        if length > 20 { off *= 20 / length; feet[i].at = home + off }
+        return (off + V2(0, lift)) * weight
+    }
+
+    private func addProps(_ body: V3, _ t: Float) {
+        let seconds = Float(time - clipStart)
+        if clip == .juggle {
+            let grow = ramp(0, 0.3, seconds) * (1 - ramp(Clip.juggle.seconds - 0.3, Clip.juggle.seconds, seconds))
+            for k in 0..<3 {
+                let a = seconds * 4 + Float(k) * 2 * .pi / 3
+                let spot = body + V3(cos(a) * 17, 28 + sin(a) * 9, 14)
+                solid.add(Self.ball, at: spot, scale: V3(repeating: 3.6 * grow + 0.01), tint: V4(0.98, 0.95, 0.9, 1))
+                solid.add(Self.ball, at: spot + V3(-1, 1.2, 3), scale: V3(repeating: 1.1 * grow + 0.01))
+            }
+        }
+        if clip == .dizzy {
+            for k in 0..<3 {
+                let a = seconds * 6 + Float(k) * 2 * .pi / 3
+                solid.add(.star, at: body + V3(cos(a) * 18, 23 + sin(a) * 4, sin(a) * -18), scale: V3(repeating: 3), tint: Self.gold)
+            }
+        }
+        if climbing > 0.05 {
+            let grow = climbing
+            func strand(_ y: Float) -> V3 { V3(kelpX + sin((y - kelpTravel) * 0.06) * 3, y, -6) }
+            solid.add(.tube((0...16).map { strand((Float($0) / 8 - 1) * 62 * grow) }, 1.7 * grow, V4(0.2, 0.52, 0.34, 1)), at: .zero)
+            let slide = kelpTravel - (kelpTravel / 28).rounded(.down) * 28
+            for k in -5...5 {
+                let y = Float(k) * 14 + slide, room = 1 - abs(y) / (64 * grow)
+                guard room > 0 else { continue }
+                let way: Float = k % 2 == 0 ? 1 : -1
+                solid.add(Self.ball, at: strand(y) + V3(way * 5.5, 2, 0), turn: simd_quatf(angle: way * 0.45, axis: V3(0, 0, 1)),
+                          scale: V3(5.6, 2.4, 1.4) * min(room * 4, 1), tint: V4(0.3, 0.68, 0.4, 1))
+            }
+        }
+        if sleepiness > 0.6 {
+            // A bubble at the mouth grows and shrinks with each breath.
+            let radius = 2.4 + 2.2 * (sin(t * 1.4) * 0.5 + 0.5)
+            let spot = body + V3(5 + radius * 0.7, -7, 26)
+            clear.add(Self.ball, at: spot, scale: V3(repeating: radius), tint: V4(0.7, 0.9, 1, 0.45))
+            clear.add(Self.ball, at: spot + V3(-radius * 0.35, radius * 0.4, 6), scale: V3(repeating: radius * 0.2), tint: V4(1, 1, 1, 0.9))
+        }
+    }
+
+    // MARK: Particles
+
+    private func emitDuring(_ clip: Clip) {
+        guard time >= nextEmit else { return }
+        let aim = clickPoint - position
+        switch clip {
+        case .tap:
+            // The slap lands now.
+            nextEmit = .infinity
+            emit(.ring, V4(tint, 0.95), at: V3(aim.x, aim.y, 30), life: 0.35, from: 2, to: 13)
+            for i in 0..<5 {
+                let a = Float(i) / 5 * 2 * .pi + 0.3
+                emit(.star, Self.gold, at: V3(aim.x, aim.y, 32), velocity: V2(cos(a), sin(a)) * 60, life: 0.35, from: 1.8, to: 0.6)
+            }
+        case .ink:
+            // Squirts towards the click.
+            nextEmit = .infinity
+            let way = simd_length(aim) > 1 ? simd_normalize(aim) : V2(0, -1)
+            for i in 0..<14 {
+                let spray = V2(.random(in: -24...24), .random(in: -24...24))
+                emit(.ball, V4(0.3, 0.22, 0.5, 0.8), at: V3(way.x * 12, way.y * 12 - 8, -40), velocity: way * Float(30 + i * 9) + spray,
+                     life: .random(in: 0.6...1), from: 2.5, to: .random(in: 6...11))
+            }
+        case .cheer, .proud:
+            nextEmit = time + 0.07
+            let colors = [Self.gold, V4(0.5, 0.85, 1, 1), V4(1, 0.55, 0.75, 1)]
+            emit(.star, colors.randomElement()!, at: V3(.random(in: -24...24), 18, 30),
+                 velocity: V2(.random(in: -30...30), .random(in: 25...60)), life: 0.8, from: 1.5, to: 3.4)
+        case .shimmer:
+            nextEmit = time + 0.25
+            emit(.star, V4(1, 1, 1, 0.95), at: V3(.random(in: -22...22), .random(in: -8...20), 30), life: 0.6, from: 0.5, to: 2.8)
+        case .sing:
+            nextEmit = time + 0.28
+            emit(.note, Self.gold, at: V3(17, 4, 30), velocity: V2(.random(in: 8...26), 34), life: 1, from: 1.6, to: 2.4)
+        default: break
+        }
+    }
+
+    private func emit(_ shape: Particle.Shape, _ color: V4, at position: V3, velocity: V2 = .zero, life: Float, from: Float, to: Float) {
+        particles.append(Particle(shape: shape, color: color, position: position, velocity: velocity, life: life, from: from, to: to))
+    }
+
+    /// Particles stay where they are on the desktop while the octopus moves on.
+    private func updateParticles(_ moved: V2, _ dt: Float) {
+        particles.removeAll { $0.age + dt >= $0.life }
+        for i in particles.indices {
+            particles[i].age += dt
+            particles[i].velocity *= exp(-dt * 2)
+            let drift = particles[i].velocity * dt - moved
+            particles[i].position += V3(drift.x, drift.y, 0)
+            let p = particles[i], u = p.age / p.life
+            let mesh = switch p.shape { case .ring: Mesh.ring; case .ball: Self.ball; case .star: Mesh.star; case .note: Mesh.note }
+            clear.add(mesh, at: p.position, scale: V3(repeating: mix(p.from, p.to, 1 - (1 - u) * (1 - u))),
+                      tint: p.color * V4(1, 1, 1, 1 - u * u))
+        }
+    }
+
+    // MARK: Head and face
+
+    private static let headHeight: Float = 20.5
+    private static let ink = V4(0.13, 0.08, 0.17, 1), gold = V4(1, 0.8, 0.25, 1)
+    private static let ball = Mesh.ball()
+
+    /// Head radius at a height: a bulb, wider at the top.
+    private static func headRadius(_ y: Float) -> Float {
+        17.5 * max(1 - (y / headHeight) * (y / headHeight), 0).squareRoot() * (1 + 0.12 * y / headHeight)
+    }
+
+    private static func onHead(_ x: Float, _ y: Float) -> (point: V3, turn: simd_quatf) {
+        func surface(_ x: Float, _ y: Float) -> V3 {
+            let r = headRadius(y)
+            return V3(x, y, max(r * r - x * x, 0).squareRoot())
+        }
+        let p = surface(x, y)
+        let normal = simd_normalize(simd_cross(surface(x + 0.1, y) - p, surface(x, y + 0.1) - p))
+        return (p, simd_quatf(from: V3(0, 0, 1), to: normal))
+    }
+
+    private static let bulb: Mesh = {
+        var mesh = Mesh()
+        let heights = (0...28).map { -cos(Float($0) / 28 * .pi) * headHeight }
+        mesh.addTube(heights.map { V3(0, $0, 0) }, heights.map(headRadius), sides: 36, skin: true)
+        let spot = Mesh.ball(sides: 12, skin: true)
+        for (x, y, r) in [(5, 13, 2.6), (9.5, 9, 1.7), (0.5, 16, 1.5), (-8, 11.5, 1.8)] as [(Float, Float, Float)] {
+            let place = onHead(x, y)
+            mesh.add(spot, at: place.point, turn: place.turn, scale: V3(1.1 * r, r, 0.22 * r), tint: V4(0.84, 0.72, 0.8, 1))
+        }
+        return mesh
+    }()
+
+    private static let openEye: Mesh = {
+        var mesh = Mesh()
+        mesh.add(ball, at: .zero, scale: V3(4.2, 5.1, 1.6), tint: ink)
+        mesh.add(ball, at: V3(-1.3, 1.9, 1.5), scale: V3(1.6, 1.6, 0.6))
+        mesh.add(ball, at: V3(1.5, -1.8, 1.5), scale: V3(0.8, 0.8, 0.3))
+        return mesh
+    }()
+    private static func arc(_ width: Float, _ depth: Float, _ radius: Float) -> Mesh {
+        .tube((0...10).map { let u = Float($0) / 5 - 1; return V3(u * width, (u * u - 0.5) * depth, 0) }, radius, ink)
+    }
+    private static let lid = arc(3.6, 2.6, 0.75), smile = arc(2.4, 2, 0.6)
+    private static let spiral = Mesh.tube((0...36).map { k in
+        let a = Float(k) / 36 * 4.5 * .pi
+        return V3(cos(a), sin(a), 0) * (0.4 + a * 0.3)
+    }, 0.6, ink)
+    private static let squeezed = Mesh.tube([V3(-3, 2.5, 0), V3(-0.4, 1.2, 0), V3(2.2, 0, 0), V3(-0.4, -1.2, 0), V3(-3, -2.5, 0)], 0.75, ink)
+    /// Soft shadow: dark in the middle, nothing at the edge.
+    private static let shadow: Mesh = {
+        var mesh = Mesh()
+        func corner(_ x: Float, _ y: Float, _ alpha: Float) -> Vertex {
+            Vertex(position: V4(x, y, 0, 0), normal: V4(0, 0, 1, 0), color: V4(0, 0, 0, alpha))
+        }
+        mesh.vertices = [corner(0, 0, 0.34)] + (0..<24).map { let a = Float($0) / 24 * 2 * .pi; return corner(cos(a), sin(a), 0) }
+        for k in 0..<UInt32(24) { mesh.indices += [0, k + 1, (k + 1) % 24 + 1] }
+        return mesh
+    }()
+
+    private func addFace(_ p: Pose, _ body: V3, _ facing: simd_quatf, _ scale: V3) {
+        func put(_ mesh: Mesh, _ x: Float, _ y: Float, lift: Float = 0, size: V3 = V3(repeating: 1), spin: Float = 0, tint: V4 = V4(repeating: 1), seeThrough: Bool = false) {
+            let place = Self.onHead(x, y)
+            let point = place.point + place.turn.act(V3(0, 0, lift))
+            let turn = facing * place.turn * simd_quatf(angle: spin, axis: V3(0, 0, 1))
+            if seeThrough { clear.add(mesh, at: body + facing.act(point * scale), turn: turn, scale: size, tint: tint) }
+            else { solid.add(mesh, at: body + facing.act(point * scale), turn: turn, scale: size, tint: tint) }
+        }
+        let blink = time.truncatingRemainder(dividingBy: 4.3) < 0.13
+        for side: Float in [-1, 1] {
+            let x = side * 7.2 + p.gaze.x, y = -2.5 + p.gaze.y
+            switch p.eyes {
+            case .open: put(Self.openEye, x, y, size: V3(1, blink ? 0.12 : 1, 1))
+            case .wide: put(Self.openEye, x, y, size: V3(1.14, 1.16, 1))
+            case .closed: put(Self.lid, x, y, lift: 0.7)
+            case .happy: put(Self.lid, x, y, lift: 0.7, size: V3(1, -1, 1))
+            case .wink where side > 0: put(Self.lid, x, y, lift: 0.7, size: V3(1, -1, 1))
+            case .wink: put(Self.openEye, x, y)
+            case .strain: put(Self.squeezed, x, y, lift: 0.7, size: V3(-side, 1, 1))
+            case .dizzy: put(Self.spiral, x, y, lift: 1.3, spin: -Float(time) * 7)
+            }
+            put(Self.ball, side * 11.5, -8, size: V3(3.1, 1.95, 0.55), tint: V4(1, 0.4, 0.55, 0.5), seeThrough: true)
+        }
+        switch p.mouth {
+        case .smile: put(Self.smile, 0, -7.6, lift: 0.4)
+        case .gasp: put(Self.ball, 0, -8, size: V3(1.7, 2.2, 0.6), tint: Self.ink)
+        case .wide:
+            put(Self.ball, 0, -8.5, size: V3(3.2, 3.8, 0.7), tint: Self.ink)
+            put(Self.ball, 0, -10.3, lift: 0.5, size: V3(2, 1.5, 0.5), tint: V4(1, 0.5, 0.55, 1))
+        }
+    }
+}

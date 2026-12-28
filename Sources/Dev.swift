@@ -1,0 +1,242 @@
+import AppKit
+import simd
+
+/// Command-line helpers used by build.sh: a self-test, the app icon and pictures of every clip.
+enum Dev {
+    /// One animation for the overview: what you do (`act` returns the pointer) and how much desktop to show.
+    private struct Demo {
+        var name: String, seconds: Double
+        var half: Float = 80
+        var drag = Drag.none
+        var warmUp = 1.0
+        var act: (Octopus, Double, Int) -> V2 = { _, _, _ in .zero }
+    }
+
+    private static let demos: [Demo] = {
+        func clip(_ name: String, _ clip: Clip) -> Demo {
+            Demo(name: name, seconds: Double(clip.seconds) + 0.3) { o, _, frame in if frame == 0 { o.play(clip) }; return .zero }
+        }
+        /// The pointer rests at one end, moves over, and rests at the other.
+        func trip(_ width: Float) -> (Octopus, Double, Int) -> V2 {
+            { _, t, _ in V2(mix(-width, width, ramp(0.1, 0.4, Float(t)) - ramp(2.1, 2.4, Float(t))), 0) }
+        }
+        return [
+            Demo(name: "Crawls after you", seconds: 4, half: 130, act: trip(75)),
+            Demo(name: "Hops after you", seconds: 4, half: 170, act: trip(125)),
+            Demo(name: "Jets after you", seconds: 4, half: 420, act: trip(330)),
+            Demo(name: "Slap (click)", seconds: 1) { o, _, frame in if frame == 5 || frame == 14 { o.click() }; return .zero },
+            Demo(name: "Pounce (click far away)", seconds: 4, half: 170) { o, t, frame in
+                if frame == 12 || frame == 62 { o.click() }
+                return V2(t < 0.4 || t > 2.4 ? -120 : 120, 0)
+            },
+            Demo(name: "Pushes your file (drag)", seconds: 4, half: 130, drag: .push) { _, t, _ in V2(Float(sin(t * .pi / 2)) * 80, 0) },
+            Demo(name: "Dangles (other drags)", seconds: 4, half: 130, drag: .tow) { _, t, _ in V2(Float(sin(t * .pi / 2)) * 80, 40) },
+            Demo(name: "Climbs kelp (scroll)", seconds: 2) { o, t, _ in if t < 1.4 { o.scroll(-7) }; return .zero },
+            clip("Ink (right click)", .ink), clip("Twirl (middle click)", .twirl), clip("Cheer (5 fast clicks)", .cheer),
+            clip("Colour waves (gentle shake)", .shimmer), clip("Dizzy (hard shake)", .dizzy), clip("Sing (volume)", .sing),
+            clip("Hush (mute)", .hush), clip("Juggle (app starting)", .juggle), clip("Proud (file dropped)", .proud),
+            Demo(name: "Strolls around", seconds: 4) { o, _, frame in if frame == 5 || frame == 55 { o.stroll() }; return .zero },
+            clip("Wave", .wave), clip("Look around", .look), clip("Scratch", .scratch), clip("Play rock", .rock),
+            Demo(name: "Nap", seconds: 4, half: 100, warmUp: 28), clip("Wake up", .wake),
+        ]
+    }()
+
+    /// Runs one demo and hands every frame and the pointer to `each`.
+    private static func run(_ index: Int, frames: Int, fps: Int = 25, _ each: (Octopus, V2) -> Void) {
+        let demo = demos[index], octopus = Octopus()
+        octopus.tint = App.colors[index % App.colors.count].1
+        for _ in 0..<Int(demo.warmUp * 25) { octopus.step(1 / 25, pointer: demo.act(octopus, 0, 1), drag: demo.drag) }
+        for frame in 0..<frames {
+            let local = frame % Int(demo.seconds * Double(fps))
+            let pointer = demo.act(octopus, Double(local) / Double(fps), local)
+            octopus.step(1 / Float(fps), pointer: pointer, drag: demo.drag)
+            each(octopus, pointer)
+        }
+    }
+
+    /// Like `precondition`, but it also says what failed in an optimised build.
+    private static func check(_ ok: Bool, _ message: @autoclosure () -> String) {
+        if !ok { fatalError(message()) }
+    }
+
+    static func selfTest() {
+        func shakes(width: Float, framesPerTurn: Int) -> ShakeDetector.Strength? {
+            var detector = ShakeDetector()
+            for i in 0..<90 {
+                if let found = detector.add(dx: (i / framesPerTurn) % 2 == 0 ? width : -width, at: Double(i) / 60) { return found }
+            }
+            return nil
+        }
+        check(shakes(width: 60, framesPerTurn: 6) == .hard, "wide and fast is a hard shake")
+        check(shakes(width: 10, framesPerTurn: 6) == .gentle, "narrow and fast is a gentle shake")
+        check(shakes(width: 10, framesPerTurn: 100) == nil, "a straight move is not a shake")
+
+        func checkInside(_ octopus: Octopus, _ name: String) {
+            for vertex in octopus.solid.vertices {
+                check(max(abs(vertex.position.x), abs(vertex.position.y)) < Octopus.reach, "\(name) leaves the window at \(vertex.position)")
+            }
+        }
+        for index in demos.indices { run(index, frames: 200) { octopus, _ in checkInside(octopus, demos[index].name) } }
+
+        let octopus = Octopus()
+        var pointer = V2.zero
+        func wait(_ seconds: Double, _ drag: Drag = .none) {
+            for _ in 0..<Int(seconds * 60) { octopus.step(1 / 60, pointer: pointer, drag: drag) }
+        }
+        /// Shortest distance between any part of the octopus and the pointer.
+        func touch() -> Float {
+            octopus.solid.vertices.map { simd_distance(V2($0.position.x, $0.position.y) + octopus.position, pointer) }.min()!
+        }
+        wait(1)
+        let seat = octopus.position
+        pointer = V2(12, 8)
+        wait(1)
+        check(octopus.position == seat, "small moves do not make it get up")
+        pointer = V2(1500, 300)
+        wait(0.05)
+        check(simd_distance(octopus.position, seat) < 5, "it needs a moment to notice")
+        wait(3)
+        check(!octopus.isMoving && (30...70).contains(simd_distance(octopus.position, pointer)), "it catches up and sits down next to the pointer")
+        check(touch() > 4, "sitting, it does not cover the pointer")
+
+        octopus.click()
+        var closest = Float.infinity
+        for _ in 0..<27 { wait(1 / 60.0); closest = min(closest, touch()) }
+        check(closest < 2, "the slap hits the click point, missed by \(closest)")
+        pointer += V2(400, 0)
+        wait(0.1)
+        octopus.click()
+        var slapped = false
+        for _ in 0..<72 { wait(1 / 60.0); slapped = slapped || octopus.clip == .tap }
+        check(slapped, "a click far away makes it leap over and slap")
+
+        wait(2)
+        for _ in 0..<60 { pointer.x -= 4; wait(1 / 60.0, .push) }
+        check(octopus.position.x > pointer.x + 30, "it pushes a file from behind")
+        for _ in 0..<90 { pointer.x += 4; wait(1 / 60.0, .push) }
+        check(octopus.position.x < pointer.x - 30, "it changes sides when you turn round")
+        wait(0.1)
+        check(octopus.clip == .proud, "it is proud when the file is dropped")
+
+        wait(3)
+        octopus.menuOpened()
+        let opened = pointer
+        for _ in 0..<30 { pointer += V2(4, -5); wait(1 / 60.0) }
+        octopus.click()
+        wait(1, .tow)
+        check(octopus.size == 0.5, "it is half as big while a menu is open")
+        check(octopus.position.x * octopus.size < opened.x - 15, "it sits beside the menu, not on it")
+        check(!octopus.isMoving && octopus.clip != .tap, "it leaves you alone in the menu")
+        octopus.menuClosed()
+        wait(3)
+        check(octopus.size == 1 && simd_distance(octopus.position, pointer) < 95, "it grows back and follows again")
+
+        octopus.bounds = (V2(0, 0), V2(1400, 900))
+        for corner in [V2(0, 0), V2(1400, 0), V2(0, 900), V2(1400, 900)] {
+            pointer = corner
+            wait(4)
+            check(octopus.position.x >= 30 && octopus.position.x <= 1370 && octopus.position.y >= 30 && octopus.position.y <= 870, "it stays on the screen, but is at \(octopus.position)")
+            check(!octopus.isMoving, "it comes to rest in a corner")
+        }
+        for i in 0..<240 {   // wild jumps, as when changing screens
+            pointer = V2(Float(i % 5) * 900, Float(i % 7) * 700)
+            wait(1 / 60.0, i % 50 > 25 ? .push : i % 50 > 15 ? .tow : .none)
+            checkInside(octopus, "Wild jumps")
+        }
+        octopus.bounds = nil
+        pointer = .zero
+        wait(Octopus.sleepDelay + 12)
+        check(octopus.isAsleep, "it naps when nothing happens")
+        pointer = V2(5, 0)
+        wait(0.5)
+        check(octopus.isAsleep, "a nudge does not wake it")
+        pointer = V2(400, 0)
+        wait(0.2)
+        check(!octopus.isAsleep, "it wakes when you leave")
+        for _ in 0..<5 { octopus.click(); wait(0.1) }
+        check(octopus.clip == .cheer, "five fast clicks make it cheer")
+        octopus.volumeChanged(to: 0.5, muted: true)
+        check(octopus.clip == .hush, "muting makes it hush")
+        print("self-test passed (\(demos.count) animations)")
+    }
+
+    static func icon(to path: String) throws {
+        let renderer = try Renderer(), octopus = Octopus()
+        octopus.play(.wave)
+        for _ in 0..<50 { octopus.step(1 / 60, pointer: .zero, drag: .none) }
+        let art = picture(renderer, octopus, pixels: 1024, center: octopus.position + V2(2, -1), half: 40)
+        try write(canvas(1024, 1024) {
+            let tile = NSBezierPath(roundedRect: NSRect(x: 100, y: 100, width: 824, height: 824), xRadius: 185, yRadius: 185)
+            NSGradient(starting: NSColor(srgbRed: 0.1, green: 0.42, blue: 0.62, alpha: 1),
+                       ending: NSColor(srgbRed: 0.5, green: 0.88, blue: 0.88, alpha: 1))!.draw(in: tile, angle: 90)
+            art.draw(in: NSRect(x: 130, y: 130, width: 764, height: 764))
+        }, to: path)
+    }
+
+    /// Writes four seconds of all animations side by side, as numbered pictures.
+    static func frames(to folder: String) throws {
+        let columns = 6, rows = (demos.count + 5) / 6, cell = 210, fps = 25, count = fps * 4
+        let renderer = try Renderer()
+        var pictures = [[(NSImage, V2)]](repeating: [], count: demos.count)
+        for index in demos.indices {
+            let demo = demos[index], center = demo.half == 80 ? V2(20, -4) : V2(0, 0)
+            run(index, frames: count, fps: fps) { octopus, pointer in
+                let onCell = ((pointer - center) / demo.half + 1) * Float(cell) / 2
+                pictures[index].append((picture(renderer, octopus, pixels: cell, center: center, half: demo.half), onCell))
+            }
+        }
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        for frame in 0..<count {
+            try autoreleasepool {
+                try write(canvas(columns * cell, rows * cell) {
+                    for index in demos.indices {
+                        let column = index % columns, row = index / columns
+                        let box = NSRect(x: column * cell, y: (rows - 1 - row) * cell, width: cell, height: cell)
+                        NSColor(white: (column + row) % 2 == 0 ? 0.96 : 0.17, alpha: 1).setFill()
+                        box.fill()
+                        let (image, pointer) = pictures[index][frame], points = CGFloat(cell) / CGFloat(demos[index].half * 2)
+                        let spot = NSPoint(x: box.minX + CGFloat(pointer.x), y: box.minY + CGFloat(pointer.y))
+                        if demos[index].drag == .push {
+                            let file = NSWorkspace.shared.icon(for: .plainText)
+                            file.draw(in: NSRect(x: spot.x - 24 * points, y: spot.y - 24 * points, width: 48 * points, height: 48 * points))
+                        }
+                        image.draw(in: box)
+                        let arrow = NSBezierPath(), scale = max(points, 0.6)
+                        for (i, (x, y)) in [(0, 0), (0, -17), (4, -13), (7, -20), (10, -19), (7, -12), (12, -12)].enumerated() {
+                            let corner = NSPoint(x: spot.x + CGFloat(x) * scale, y: spot.y + CGFloat(y) * scale)
+                            if i == 0 { arrow.move(to: corner) } else { arrow.line(to: corner) }
+                        }
+                        arrow.close()
+                        NSColor.white.setStroke()
+                        NSColor.black.setFill()
+                        arrow.lineWidth = 2
+                        arrow.stroke()
+                        arrow.fill()
+                        demos[index].name.draw(at: NSPoint(x: box.minX + 8, y: box.minY + 6), withAttributes: [
+                            .font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: NSColor.gray])
+                    }
+                }, to: folder + String(format: "/%03d.png", frame))
+            }
+        }
+    }
+
+    private static func picture(_ renderer: Renderer, _ octopus: Octopus, pixels: Int, center: V2, half: Float) -> NSImage {
+        var look = octopus.look
+        look.view = V4(center.x - octopus.position.x, center.y - octopus.position.y, 1 / half, look.view.w)
+        guard let image = renderer.image(octopus.solid, octopus.clear, look, pixels: pixels) else { fatalError("Could not render") }
+        return NSImage(cgImage: image, size: NSSize(width: pixels, height: pixels))
+    }
+
+    private static func canvas(_ width: Int, _ height: Int, _ draw: () -> Void) -> NSBitmapImageRep {
+        let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8, samplesPerPixel: 4,
+                                      hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+        draw()
+        NSGraphicsContext.current = nil
+        return bitmap
+    }
+
+    private static func write(_ bitmap: NSBitmapImageRep, to path: String) throws {
+        try bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: path))
+    }
+}
