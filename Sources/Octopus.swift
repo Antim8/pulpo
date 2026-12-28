@@ -32,6 +32,7 @@ enum Drag { case none, push, tow, select }
 /// Meshes are built around its own position, so its window moves with it, not with the pointer.
 final class Octopus {
     static let reach: Float = 145          // half the window side
+    static let friendSeat: Float = 80      // room for two
     static let slapReach: Float = 78       // how far away it can hit the click point
     private static let joints = 12
 
@@ -79,6 +80,8 @@ final class Octopus {
     private var side: Float = 1            // which side of the pointer it sits on
     private var noticing: Float = 0        // short pause before it follows
     private var isStrolling = false
+    private var avoid: V2?                 // a friend stays off the real pointer
+    private var heardClip: Double?, answerAt = Double.infinity, answer = Clip.wave
     private var home: V2?, napPointer = V2.zero   // the corner it naps in and where the pointer was then, in points
     private var pounceUntil = -1.0
     private var pushDirection = V2(1, 0)
@@ -104,7 +107,7 @@ final class Octopus {
     private var climb: Float = 0, climbPhase: Float = 0, kelpTravel: Float = 0, heardClimb: Float = 0
     private var gait: Float = 0
     private var shown = Pose(), shownTint: V3?
-    private var arms = [[V3]](repeating: [], count: Pose.armCount)
+    private(set) var arms = [[V3]](repeating: [], count: Pose.armCount)
     private var feet = [Foot](repeating: Foot(), count: Pose.armCount)
     private var particles: [Particle] = []
 
@@ -266,6 +269,32 @@ final class Octopus {
         play(clip)
     }
 
+    /// One step in the life of a friend, which follows `other` instead of the pointer.
+    func keepCompany(with other: Octopus, pointer screenPointer: V2, _ dt: Float) {
+        let spot = other.position * other.size, room = V2(repeating: 34 * other.size)
+        bounds = other.bounds
+        isCalm = other.isCalm
+        isOnText = other.isOnText
+        isFocused = other.isFocused
+        avoid = screenPointer
+        // Answers gestures a moment later.
+        if other.clip != nil && other.clipStart != heardClip {
+            heardClip = other.clipStart
+            switch other.clip! {
+            case .wave, .sing, .hush, .yawn: (answer, answerAt) = (other.clip!, time + 0.45)
+            case .cheer, .proud, .spark: (answer, answerAt) = (.proud, time + 0.3)
+            default: break
+            }
+        }
+        if time > answerAt {
+            answerAt = .infinity
+            if !isMoving && !isAsleep { play(answer) }
+        }
+        if (other.menuSpot != nil) != (menuSpot != nil) { if menuSpot == nil { menuOpened() } else { menuClosed() } }
+        if menuSpot != nil { menus = other.menus + [(spot - room, spot + room)] }
+        step(dt, pointer: spot, drag: .none)
+    }
+
     /// Walks around the pointer and sits down on the other side.
     func stroll() { guard !isCalm else { return }; side = -side; isStrolling = true; isMoving = true }
 
@@ -397,6 +426,7 @@ final class Octopus {
             isMoving = true
         case .none, .select:
             if menuSpot == nil && abs(aim.x) > seat + 6 && !isStrolling { side = aim.x > 0 ? -1 : 1 }
+            if let avoid { side = avoid.x / size < pointer.x ? 1 : -1 }
             if let bounds {
                 if pointer.x - seat < bounds.low.x / size + 34 { side = 1 }
                 if pointer.x + seat > bounds.high.x / size - 34 { side = -1 }
@@ -424,7 +454,7 @@ final class Octopus {
             }
             if !isMoving && menuSpot == nil && !(clip.map(Clip.still.contains) ?? false) {
                 // Follow when you leave, and step aside when you point at something underneath it.
-                let isWrong = home != nil ? simd_distance(pointer * size, napPointer) > 60 : selectedFrom == nil ? distance > seat + 48 || distance < 26 && simd_length(pointerSpeed) < 25 : distance < 60
+                let isWrong = home != nil ? simd_distance(pointer * size, napPointer) > 60 : selectedFrom == nil ? distance > seat + 48 || distance < 26 && simd_length(pointerSpeed) < 25 || avoid.map { simd_distance($0 / size, position) < 42 } ?? false || avoid != nil && distance < 60 : distance < 60
                 noticing = isWrong ? noticing + dt : 0
                 if noticing > 0.12 {
                     noticing = 0

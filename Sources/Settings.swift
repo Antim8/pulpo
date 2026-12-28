@@ -8,12 +8,14 @@ enum Key {
     static let scale = "scale", color = "color", speed = "speed", distance = "distance", nap = "nap", menuSize = "menuSize"
     static let sounds = "sounds", fullScreen = "hideInFullScreen", captures = "showInCaptures", hiddenApps = "hiddenApps"
     static let pattern = "pattern", hat = "hat", customColor = "customColor", soundVolume = "soundVolume", focus = "focusMinutes"
+    static let friend = "friend", friendColor = "friendColor"
     static let fades = "fadesOverText", corner = "napsInCorner"
     static let shortcutKey = "shortcutKey", shortcutModifiers = "shortcutModifiers", shortcutName = "shortcutName"
 
     static let defaults: [String: Any] = [
         scale: 1.1, color: 0, speed: 1.0, distance: 44.0, nap: 20.0, menuSize: 0.5, sounds: false, fullScreen: true, captures: true,
         pattern: 0, hat: Hat.none.rawValue, customColor: "#FF7369", soundVolume: 0.6, focus: 25,
+        friend: false, friendColor: 3,
         hiddenApps: [String](), fades: true, corner: false,
         shortcutKey: kVK_ANSI_P, shortcutModifiers: controlKey | optionKey | cmdKey, shortcutName: "⌃⌥⌘P",
     ]
@@ -60,7 +62,7 @@ struct SettingsView: View {
             AppSettings().tabItem { Label("Apps", systemImage: "square.grid.2x2") }
         }
         .formStyle(.grouped)
-        .frame(width: 480, height: 560)
+        .frame(width: 480, height: 640)
     }
 }
 
@@ -69,6 +71,8 @@ private struct GeneralSettings: View {
     @AppStorage(Key.color) private var color = 0
     @AppStorage(Key.customColor) private var customColor = ""
     @AppStorage(Key.pattern) private var pattern = 0
+    @AppStorage(Key.friend) private var friend = false
+    @AppStorage(Key.friendColor) private var friendColor = 3
     @AppStorage(Key.hat) private var hat = ""
     @AppStorage(Key.sounds) private var sounds = false
     @AppStorage(Key.soundVolume) private var soundVolume = 0.6
@@ -78,6 +82,7 @@ private struct GeneralSettings: View {
 
     var body: some View {
         Form {
+            Stage().frame(width: 150, height: 150).frame(maxWidth: .infinity).accessibilityHidden(true)
             Section("Looks") {
                 Slider(value: $scale, in: 0.5...2.5) { Text("Size") }
                 Picker("Colour", selection: $color) {
@@ -88,6 +93,13 @@ private struct GeneralSettings: View {
                 }
                 Picker("Pattern", selection: $pattern) { ForEach(Pattern.allCases, id: \.rawValue) { Text($0.title) } }
                 Picker("Hat", selection: $hat) { ForEach(Hat.allCases, id: \.rawValue) { Text($0.title) } }
+            }
+            Section {
+                Toggle(isOn: $friend) {
+                    Text("A second octopus")
+                    Text("Needs about twice the computing time")
+                }
+                if friend { Picker("Its colour", selection: $friendColor) { ForEach(App.colors.indices, id: \.self) { Text(App.colors[$0].0) } } }
             }
             Section {
                 Toggle(isOn: $sounds) {

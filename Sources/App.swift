@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
     private static let sizes: [(String, Double)] = [("Small", 0.75), ("Medium", 1.1), ("Large", 1.7)]
     static let colors: [(String, V3)] = [
         ("Coral", V3(1, 0.45, 0.42)), ("Lagoon", V3(0.16, 0.72, 0.72)), ("Grape", V3(0.62, 0.45, 0.93)),
@@ -16,10 +16,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private var pet: Pet!
     private var octopus: Octopus { pet.octopus }
+    private var friend: Pet?
     private var volume: Volume!
     private var power: Power!
     private var charger: Bool?
-    private let backdrop = Backdrop()
     private var focusEnd: Date?, breakEnd: Date?
     private var keys: UInt32 = 0
     private var link: CADisplayLink!
@@ -31,7 +31,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var display: NSRect?
     private var textCheck: (time: Double, mouse: NSPoint) = (0, .zero)
     private lazy var shortcut = Shortcut { [weak self] in self?.togglePause() }
-    private var settingsWindow: NSWindow?
+    private var windows: [String: NSWindow] = [:]
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Key.migrate(settings)
@@ -99,8 +99,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if let end = breakEnd, end <= Date() { breakEnd = nil }
         showStatus()
-        if settings.integer(forKey: Key.color) == Self.camouflage { applyColor() }
-        applyHat()   // the day may have changed
+        Look.dress(octopus)   // the day or what is under it may have changed
         checkSurroundings()
     }
 
@@ -130,7 +129,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         guard now != isDisturbing else { return }
         isDisturbing = now
-        if !now { octopus.appear() }
+        if !now { appear() }
         showOrHide()
     }
 
@@ -138,12 +137,17 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func displaySlept() { isDisplayAsleep = true; showOrHide() }
     @objc private func displayWoke() { isDisplayAsleep = false; showOrHide() }
     @objc private func screenLocked() { isLocked = true; showOrHide() }
-    @objc private func screenUnlocked() { isLocked = false; octopus.appear(); showOrHide() }
+    @objc private func screenUnlocked() { isLocked = false; appear(); showOrHide() }
+
+    private func appear() {
+        octopus.appear()
+        friend?.octopus.appear()
+    }
 
     private func showOrHide() {
         if isHidden { menuClosed() }
         link.isPaused = isHidden
-        pet.show(!isHidden, inCaptures: settings.bool(forKey: Key.captures))
+        for pet in [pet, friend] { pet?.show(!isHidden, inCaptures: settings.bool(forKey: Key.captures)) }
     }
 
     private func handle(_ event: NSEvent) {
@@ -208,6 +212,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let display = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) {
             if let old = self.display, old != display.frame {
                 octopus.changeDisplay()
+                friend?.octopus.changeDisplay()
                 checkSurroundings()
             }
             self.display = display.frame
@@ -222,11 +227,16 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let pressed = CGEventSource.counterForEventType(.combinedSessionState, eventType: .keyDown)
         if pressed != keys && keys != 0 { octopus.type(Int(pressed &- keys)) }
         keys = pressed
-        octopus.step(Float(link.timestamp - lastFrame), pointer: V2(Float(mouse.x), Float(mouse.y)), drag: currentDrag(mouse))
+        let elapsed = Float(link.timestamp - lastFrame), pointer = V2(Float(mouse.x), Float(mouse.y))
         lastFrame = link.timestamp
+        octopus.step(elapsed, pointer: pointer, drag: currentDrag(mouse))
         pet.draw()
+        if let friend {
+            friend.octopus.keepCompany(with: octopus, pointer: pointer, elapsed)
+            friend.draw()
+        }
 
-        let rate = min(octopus.frameRate, ProcessInfo.processInfo.isLowPowerModeEnabled ? 60 : 120)
+        let rate = min(max(octopus.frameRate, friend?.octopus.frameRate ?? 0), ProcessInfo.processInfo.isLowPowerModeEnabled ? 60 : 120)
         if link.preferredFrameRateRange.preferred != rate {
             link.preferredFrameRateRange = CAFrameRateRange(minimum: min(rate, 60), maximum: rate, preferred: rate)
         }
@@ -244,9 +254,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func apply() {
         pet.resize(Float(min(max(settings.double(forKey: Key.scale), 0.5), 2.5)))
-        applyColor()
-        octopus.pattern = Pattern(rawValue: settings.integer(forKey: Key.pattern)) ?? .plain
-        applyHat()
+        Look.dress(octopus)
         sounds.volume = settings.float(forKey: Key.soundVolume)
         octopus.pace = Float(settings.double(forKey: Key.speed))
         octopus.seat = Float(settings.double(forKey: Key.distance))
@@ -254,6 +262,21 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         octopus.menuSize = Float(settings.double(forKey: Key.menuSize))
         octopus.napsInCorner = settings.bool(forKey: Key.corner)
         octopus.ignored = Set(Reaction.allCases.filter { settings.object(forKey: $0.key) as? Bool == false })
+        if settings.bool(forKey: Key.friend) {
+            if friend == nil { friend = try? Pet() }
+            let choice = settings.integer(forKey: Key.friendColor)
+            friend?.resize(octopus.fullSize)
+            friend?.octopus.tint = Self.colors[Self.colors.indices.contains(choice) ? choice : 0].1
+            friend?.octopus.seat = Octopus.friendSeat
+            friend?.octopus.sleepDelay = octopus.sleepDelay
+            friend?.octopus.menuSize = octopus.menuSize
+            friend?.octopus.pace = octopus.pace
+            // It only does what it sees the other one do, and small gestures.
+            friend?.octopus.ignored = Set(Reaction.allCases).subtracting(octopus.ignored.contains(.gestures) ? [] : [.gestures])
+        } else {
+            friend?.show(false, inCaptures: true)
+            friend = nil
+        }
         shortcut.use(key: settings.integer(forKey: Key.shortcutKey), modifiers: settings.integer(forKey: Key.shortcutModifiers))
         showStatus()
         showOrHide()
@@ -262,20 +285,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if status.menu == nil {
             status.menu = NSMenu()
             status.menu!.delegate = self
-        }
-    }
-
-    private func applyHat() { octopus.hat = (Hat(rawValue: settings.string(forKey: Key.hat) ?? "") ?? .none).on(Date()) }
-
-    private func applyColor() {
-        let index = settings.integer(forKey: Key.color)
-        switch index {
-        case Self.accentColor: octopus.tint = NSColor.controlAccentColor.rgb
-        case Self.camouflage:
-            let here = octopus.position * octopus.size, point = NSPoint(x: CGFloat(here.x), y: CGFloat(here.y))
-            if let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) ?? NSScreen.main { octopus.tint = backdrop.color(at: point, on: screen) }
-        case Self.customColor: octopus.tint = NSColor(hex: settings.string(forKey: Key.customColor) ?? "").rgb
-        default: octopus.tint = Self.colors[Self.colors.indices.contains(index) ? index : 0].1
         }
     }
 
@@ -312,6 +321,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for (title, play) in [("Drop a Shrimp", { $0.feed() }), ("Hide in a Shell", { $0.toy(.hide) }), ("Open a Jar", { $0.toy(.jar) })] as [(String, (Octopus) -> Void)] {
             add(title, to: toys) { [self] in play(octopus) }
         }
+        let hasFriend = settings.bool(forKey: Key.friend)
+        add("Second Octopus", to: menu, on: hasFriend) { [self] in settings.set(!hasFriend, forKey: Key.friend) }
         let colors = submenu("Colour"), color = settings.integer(forKey: Key.color)
         for (i, name) in Self.colorNames.enumerated() { add(name, to: colors, on: i == color) { [self] in settings.set(i, forKey: Key.color) } }
         let patterns = submenu("Pattern"), pattern = settings.integer(forKey: Key.pattern)
@@ -323,22 +334,31 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let hasSounds = settings.bool(forKey: Key.sounds)
         add("Sounds", to: menu, on: hasSounds) { [self] in settings.set(!hasSounds, forKey: Key.sounds) }
         menu.addItem(.separator())
-        add("Settings…", to: menu) { [self] in showSettings() }
+        add("All Animations…", to: menu) { [self] in open("Pulpo Animations", GalleryView()) }
+        add("Settings…", to: menu) { [self] in open("Pulpo Settings", SettingsView()) }
         add("Quit Pulpo", to: menu) { NSApp.terminate(nil) }
     }
 
     private func togglePause() { paused.toggle(); apply() }
 
-    private func showSettings() {
-        if settingsWindow == nil {
-            settingsWindow = NSWindow(contentViewController: NSHostingController(rootView: SettingsView()))
-            settingsWindow!.title = "Pulpo Settings"
-            settingsWindow!.styleMask = [.titled, .closable]
-            settingsWindow!.isReleasedWhenClosed = false
-            settingsWindow!.center()
+    private func open(_ title: String, _ view: some View) {
+        let window = windows[title] ?? NSWindow(contentViewController: NSHostingController(rootView: view))
+        if windows[title] == nil {
+            window.title = title
+            window.styleMask = [.titled, .closable]
+            window.isReleasedWhenClosed = false
+            window.delegate = self
+            window.center()
+            windows[title] = window
         }
         NSApp.activate(ignoringOtherApps: true)
-        settingsWindow!.makeKeyAndOrderFront(nil)
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    /// Closed windows go away completely, so nothing in them keeps drawing.
+    func windowWillClose(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow else { return }
+        windows[window.title] = nil
     }
 }
 

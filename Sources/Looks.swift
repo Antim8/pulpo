@@ -136,16 +136,39 @@ enum Toy {
     }()
 }
 
+/// Puts on the colour, pattern and hat from the settings.
+enum Look {
+    private static let backdrop = Backdrop()
+
+    static func dress(_ octopus: Octopus) {
+        let settings = UserDefaults.standard
+        octopus.pattern = Pattern(rawValue: settings.integer(forKey: Key.pattern)) ?? .plain
+        octopus.hat = (Hat(rawValue: settings.string(forKey: Key.hat) ?? "") ?? .none).on(Date())
+        let index = settings.integer(forKey: Key.color)
+        switch index {
+        case App.accentColor: octopus.tint = NSColor.controlAccentColor.rgb
+        case App.camouflage:
+            let here = octopus.position * octopus.size, point = NSPoint(x: CGFloat(here.x), y: CGFloat(here.y))
+            if let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) ?? NSScreen.main { octopus.tint = backdrop.color(at: point, on: screen) }
+        case App.customColor: octopus.tint = NSColor(hex: settings.string(forKey: Key.customColor) ?? "").rgb
+        default: octopus.tint = App.colors[App.colors.indices.contains(index) ? index : 0].1
+        }
+    }
+}
+
 /// The colours of the desktop picture, for camouflage. Reading the screen itself would need a permission.
 final class Backdrop {
-    private var url: URL?
+    private var url: URL?, checked = Date.distantPast
     private var colors: [V3] = []
     private static let columns = 24, rows = 15
 
     /// The desktop colour at a point of the screen, lightened enough to keep the octopus visible.
     func color(at point: NSPoint, on screen: NSScreen) -> V3 {
-        let wanted = NSWorkspace.shared.desktopImageURL(for: screen)
-        if wanted != url { url = wanted; colors = wanted.flatMap(Self.read) ?? [] }
+        if -checked.timeIntervalSinceNow > 0.9 {
+            checked = Date()
+            let wanted = NSWorkspace.shared.desktopImageURL(for: screen)
+            if wanted != url { url = wanted; colors = wanted.flatMap(Self.read) ?? [] }
+        }
         guard !colors.isEmpty else {
             let isDark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             return isDark ? V3(0.36, 0.4, 0.5) : V3(0.72, 0.76, 0.82)

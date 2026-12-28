@@ -5,7 +5,7 @@ import simd
 /// Command-line helpers used by build.sh: a self-test, the app icon and pictures of every clip.
 enum Dev {
     /// One animation for the overview: what you do (`act` returns the pointer) and how much desktop to show.
-    private struct Demo {
+    struct Demo {
         var name: String, seconds: Double
         var half: Float = 80
         var drag = Drag.none
@@ -13,7 +13,7 @@ enum Dev {
         var act: (Octopus, Double, Int) -> V2 = { _, _, _ in .zero }
     }
 
-    private static let demos: [Demo] = {
+    static let demos: [Demo] = {
         func clip(_ name: String, _ clip: Clip) -> Demo {
             Demo(name: name, seconds: Double(clip.seconds) + 0.3) { o, _, frame in if frame == 0 { o.play(clip) }; return .zero }
         }
@@ -371,6 +371,44 @@ enum Dev {
         check(Hat.allCases.allSatisfy { $0.mesh != nil || $0 == .none || $0 == .holidays }, "every hat can be drawn")
         check(NSColor(hex: "#12AB9F").hex == "#12AB9F" && NSColor(hex: "nonsense").hex == "#FF7369", "colours survive being stored")
         check(!Backdrop.isReadable("/Users/me/Documents/a.png") && Backdrop.isReadable("/System/Library/Desktop Pictures/a.heic"), "it never reads private pictures")
+
+        // A friend keeps off the pointer and the first octopus, follows it, and answers.
+        let first = Octopus(), friend = Octopus()
+        first.ignored = [.gestures, .strolls]
+        friend.seat = Octopus.friendSeat
+        first.bounds = (V2(0, 0), V2(1400, 900))
+        func waitBoth(_ seconds: Double) {
+            for _ in 0..<Int(seconds * 60) {
+                first.step(1 / 60, pointer: pointer, drag: .none)
+                friend.keepCompany(with: first, pointer: pointer, 1 / 60)
+                checkInside(friend, "The friend")
+            }
+        }
+        for spot in [V2(700, 500), V2(200, 300), V2(1390, 450), V2(10, 10), V2(1390, 890), V2(700, 500)] {
+            pointer = spot
+            waitBoth(5)
+            check(!friend.isMoving && simd_distance(friend.position, first.position) > 55, "the friend sits beside the octopus at \(spot), but is at \(friend.position), next to \(first.position)")
+            check(simd_distance(friend.position, pointer) > 38 && simd_distance(friend.position, first.position) < 140, "the friend is not on the pointer at \(spot), and near")
+        }
+        let before = first.position.x
+        first.stroll()
+        waitBoth(6)
+        check((first.position.x < pointer.x) != (before < pointer.x), "the octopus walked to the other side")
+        check(simd_distance(friend.position, pointer) > 60, "the friend changes sides too, but is at \(friend.position)")
+        first.play(.wave)
+        waitBoth(0.8)
+        check(friend.clip == .wave, "the friend waves back")
+        first.menuOpened()
+        first.menus = [(V2(700, 200), V2(950, 500))]
+        waitBoth(3)
+        check(friend.size == 0.5 && simd_distance(friend.position, first.position) * 0.5 > 34, "the friend makes room for menus too")
+        for vertex in friend.solid.vertices {
+            let point = (V2(vertex.position.x, vertex.position.y) + friend.position) * friend.size
+            check(point.x < 700 || point.x > 950 || point.y < 200 || point.y > 500, "the friend covers the menu")
+        }
+        first.menuClosed()
+        waitBoth(3)
+        check(friend.size == 1, "the friend grows back")
 
         // Window lists as measured on a MacBook with a notch, in AppKit coordinates.
         let screen = CGRect(x: 0, y: 0, width: 1728, height: 1117), zoomed = CGRect(x: 0, y: 0, width: 1728, height: 1084)
