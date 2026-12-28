@@ -1,11 +1,18 @@
 #!/bin/bash
 # Builds, tests and packages build/Pulpo.app
+#   ARCHS="arm64 x86_64"                 for Apple silicon and Intel, otherwise only for this Mac
+#   SIGN="Developer ID Application: …"   to sign for other Macs, otherwise only for this Mac
 set -euo pipefail
 cd "$(dirname "$0")"
 app=build/Pulpo.app
-rm -rf "$app" build/icon.iconset
+rm -rf "$app" build/icon.iconset build/Pulpo-*
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" build/icon.iconset
-swiftc -O -wmo -target "$(uname -m)-apple-macos14.0" Sources/*.swift -o "$app/Contents/MacOS/Pulpo"
+for arch in ${ARCHS:-$(uname -m)}; do
+  swiftc -O -wmo -target "$arch-apple-macos14.0" Sources/*.swift -o "build/Pulpo-$arch" &
+done
+for job in $(jobs -p); do wait "$job"; done
+lipo -create build/Pulpo-* -output "$app/Contents/MacOS/Pulpo"
+rm build/Pulpo-*
 "$app/Contents/MacOS/Pulpo" --self-test
 "$app/Contents/MacOS/Pulpo" --icon build/icon.png
 for s in 16 32 128 256 512; do
@@ -17,7 +24,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-  <key>CFBundleIdentifier</key><string>local.pulpo</string>
+  <key>CFBundleIdentifier</key><string>io.github.antim8.pulpo</string>
   <key>CFBundleName</key><string>Pulpo</string>
   <key>CFBundleExecutable</key><string>Pulpo</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
@@ -29,5 +36,9 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
-codesign --force --sign - "$app"
+if [ -n "${SIGN:-}" ]; then
+  codesign --force --options runtime --timestamp --sign "$SIGN" "$app"
+else
+  codesign --force --sign - "$app"
+fi
 echo "Built $app"

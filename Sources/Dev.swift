@@ -369,6 +369,8 @@ enum Dev {
         func day(_ month: Int, _ day: Int) -> Hat { Hat.holidays.on(DateComponents(calendar: .current, year: 2026, month: month, day: day, hour: 12).date!) }
         check([day(12, 24), day(12, 28), day(12, 31), day(1, 1), day(10, 31), day(7, 1)] == [.santa, .none, .party, .party, .witch, .none], "it wears the right hat on holidays")
         check(Hat.allCases.allSatisfy { $0.mesh != nil || $0 == .none || $0 == .holidays }, "every hat can be drawn")
+        let kept = Key.upgraded(["size": 2, "color": 3])
+        check(kept[Key.scale] as? Double == 1.7 && kept[Key.color] as? Int == 3 && kept["size"] == nil, "it keeps the settings of early builds")
         check(NSColor(hex: "#12AB9F").hex == "#12AB9F" && NSColor(hex: "nonsense").hex == "#FF7369", "colours survive being stored")
         check(!Backdrop.isReadable("/Users/me/Documents/a.png") && Backdrop.isReadable("/System/Library/Desktop Pictures/a.heic"), "it never reads private pictures")
 

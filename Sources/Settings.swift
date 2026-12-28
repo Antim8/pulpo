@@ -20,12 +20,18 @@ enum Key {
         shortcutKey: kVK_ANSI_P, shortcutModifiers: controlKey | optionKey | cmdKey, shortcutName: "⌃⌥⌘P",
     ]
 
-    /// Version 1.0 stored the size as a number in a list.
+    /// Early builds were called local.pulpo. Takes over their settings once.
     static func migrate(_ settings: UserDefaults) {
-        if let old = settings.object(forKey: "size") as? Int {
-            settings.set([0.75, 1.1, 1.7][min(max(old, 0), 2)], forKey: scale)
-            settings.removeObject(forKey: "size")
-        }
+        guard let old = settings.persistentDomain(forName: "local.pulpo") else { return }
+        for (key, value) in upgraded(old) { settings.set(value, forKey: key) }
+        settings.removePersistentDomain(forName: "local.pulpo")
+    }
+
+    /// The first builds stored the size as a number in a list.
+    static func upgraded(_ old: [String: Any]) -> [String: Any] {
+        var new = old
+        if let size = new.removeValue(forKey: "size") as? Int { new[scale] = [0.75, 1.1, 1.7][min(max(size, 0), 2)] }
+        return new
     }
 }
 

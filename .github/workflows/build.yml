@@ -1,0 +1,19 @@
+name: Build and self-test
+on:
+  push:
+    branches: [main]
+    paths: [Sources/**, build.sh, .github/workflows/build.yml]
+  pull_request:
+    paths: [Sources/**, build.sh, .github/workflows/build.yml]
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: ./build.sh
