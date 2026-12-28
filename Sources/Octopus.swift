@@ -25,7 +25,7 @@ struct ShakeDetector {
 }
 
 /// What you are dragging: a file or other item it can push, or something it can only hold on to.
-enum Drag { case none, push, tow }
+enum Drag { case none, push, tow, select }
 
 /// An octopus that lives on the desktop next to the pointer. It decides itself when to follow,
 /// how fast, and where to sit. Lengths are model units; `size` converts them to screen points.
@@ -48,6 +48,7 @@ final class Octopus {
     }
     var tint = V3(1, 0.45, 0.42)
     var bounds: (low: V2, high: V2)?       // the screen it should stay on, in points
+    var menus: [(low: V2, high: V2)] = []  // open menus and submenus, in points
     var isBusy = false                     // keeps juggling while an app starts
     var onClip: ((Clip) -> Void)?
     private(set) var solid = Mesh(), clear = Mesh()
@@ -67,10 +68,11 @@ final class Octopus {
     private var pounceUntil = -1.0
     private var pushDirection = V2(1, 0)
     private var menuSpot: V2?              // where a menu opened, in points
+    private var selectedFrom: V2?          // where a text selection began
     private var lastDrag = Drag.none
 
     // What it is doing
-    private var clipStart = 0.0, lastActive = 0.0, arrived = 0.0, nextFidget = 4.0, nextEmit = 0.0
+    private var clipStart = 0.0, lastActive = 0.0, arrived = 0.0, nextFidget = 4.0, nextEmit = 0.0, nextBubble = 0.0
     private var clickPoint = V2.zero, slapArm = Pose.left
     private var shake = ShakeDetector()
     private var clicks: [Double] = []
@@ -117,13 +119,25 @@ final class Octopus {
         wake()
         menuSpot = pointer * size
         pounceUntil = -1
-        isMoving = true
-        // Menus open to the right of the pointer, or to the left when the screen ends there.
-        // shortcut: 260 points is a typical menu width, look up the real menu window if he sits on wide ones
-        side = bounds.map { menuSpot!.x + 260 > $0.high.x } == true ? 1 : -1
     }
 
-    func menuClosed() { menuSpot = nil; wake() }
+    /// The free spot closest to where the menu opened, in points.
+    private func menuSeat(_ spot: V2) -> V2 {
+        let room = 42 * wantedSize, edge = 34 * wantedSize
+        // Menus usually open to the right, so the left comes first until their frames are known.
+        var seats = [spot + V2(-44, -12) * wantedSize, spot + V2(45, -12) * wantedSize]
+        for menu in menus {
+            let near = simd_clamp(spot, menu.low, menu.high)
+            seats += [V2(menu.low.x - room, near.y), V2(menu.high.x + room, near.y), V2(near.x, menu.low.y - room), V2(near.x, menu.high.y + room)]
+        }
+        if let bounds { seats = seats.map { simd_clamp($0, bounds.low + edge, bounds.high - edge) } }
+        let free = seats.filter { seat in
+            menus.allSatisfy { simd_reduce_max(simd_max($0.low - seat, seat - $0.high)) > room - 1 }
+        }
+        return free.min { simd_distance($0, spot) < simd_distance($1, spot) } ?? seats[0]
+    }
+
+    func menuClosed() { menuSpot = nil; menus = []; wake() }
 
     func click() {
         wake()
@@ -182,7 +196,7 @@ final class Octopus {
     func step(_ frameTime: Float, pointer screenPointer: V2, drag wantedDrag: Drag) {
         let dt = simd_clamp(frameTime, 0.001, 0.07)
         time += Double(dt)
-        let drag = menuSpot == nil ? wantedDrag : .none   // press, slide and release also picks menu items
+        var drag = menuSpot == nil ? wantedDrag : .none   // press, slide and release also picks menu items
         if size != wantedSize {
             let next = mix(size, wantedSize, 1 - exp(-dt * 12))
             size = abs(next - wantedSize) < 0.004 ? wantedSize : next
@@ -195,6 +209,12 @@ final class Octopus {
         // Small moves do not wake it. It wakes when you leave, click or scroll.
         if pointerMoved != .zero && !isAsleep { wake() }
         if drag != .none { wake() }
+        if drag == .select {
+            if selectedFrom == nil { selectedFrom = pointer }
+            pounceUntil = -1
+            isStrolling = false
+            drag = .none
+        } else { selectedFrom = nil }
 
         if clip != .dizzy, let strength = shake.add(dx: pointerMoved.x * size, at: time) {
             wake()
@@ -244,13 +264,17 @@ final class Octopus {
             goal = pointer + V2(side * 12, -42)
             eagerness = 13
             isMoving = true
-        case .none:
+        case .none, .select:
             if menuSpot == nil && abs(aim.x) > 50 && !isStrolling { side = aim.x > 0 ? -1 : 1 }
             if let bounds {
                 if pointer.x - 44 < bounds.low.x / size + 34 { side = 1 }
                 if pointer.x + 44 > bounds.high.x / size - 34 { side = -1 }
             }
-            goal = (menuSpot.map { $0 / size } ?? pointer) + V2(side * 44, -12)
+            goal = menuSpot.map { menuSeat($0) / size } ?? pointer + V2(side * 44, -12)
+            if let start = selectedFrom {
+                // Behind the selection, away from the lines that come next.
+                goal = pointer + V2(pointer.x < start.x ? 44 : -44, pointer.y > start.y + 10 ? -50 : 46)
+            }
             if time < pounceUntil {
                 eagerness = 13
                 isMoving = true
@@ -261,7 +285,8 @@ final class Octopus {
             }
             if !isMoving && menuSpot == nil {
                 // Follow when you leave, and step aside when you point at something underneath it.
-                noticing = distance > 92 || distance < 26 ? noticing + dt : 0
+                let isWrong = selectedFrom == nil ? distance > 92 || distance < 26 : distance < 60
+                noticing = isWrong ? noticing + dt : 0
                 if noticing > 0.12 {
                     noticing = 0
                     isMoving = true
@@ -271,6 +296,7 @@ final class Octopus {
             }
         }
         if let bounds { goal = simd_clamp(goal, bounds.low / size + 34, bounds.high / size - 34) }
+        if menuSpot != nil && simd_distance(goal, position) > 3 { isMoving = true }
 
         if isMoving && clip != .dizzy {
             let gap = goal - position, left = simd_length(gap)
@@ -351,8 +377,8 @@ final class Octopus {
             p.roll += simd_clamp(angle, -2.1, 2.1) * jet
             p.arms(mix(9, 20, pump * 0.5 + 0.5), 26, 3, jet)
             p.squash += (0.12 - pump * 0.07) * jet
-            if time > nextEmit && jet > 0.6 {
-                nextEmit = time + 0.05
+            if time > nextBubble && jet > 0.6 {
+                nextBubble = time + 0.05
                 emit(.ring, V4(0.6, 0.86, 1, 0.8), at: V3(-heading.x * 26, -heading.y * 26, -20),
                      velocity: V2(.random(in: -18...18), .random(in: -18...18)), life: 0.6, from: 1, to: .random(in: 2...4))
             }

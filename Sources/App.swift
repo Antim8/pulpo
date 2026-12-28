@@ -17,7 +17,8 @@ final class App: NSObject, NSApplicationDelegate {
     private var volume: Volume!
     private var link: CADisplayLink!
     private var lastFrame = 0.0
-    private var press: (point: NSPoint, pasteboard: Int)?
+    private var press: (point: NSPoint, pasteboard: Int, onText: Bool)?
+    private var menuTimer: Timer?
     private var paused = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -70,7 +71,8 @@ final class App: NSObject, NSApplicationDelegate {
         guard !paused else { return }
         switch event.type {
         case .leftMouseDown:
-            press = (NSEvent.mouseLocation, NSPasteboard(name: .drag).changeCount)
+            let onText = NSCursor.currentSystem?.image.tiffRepresentation == NSCursor.iBeam.image.tiffRepresentation
+            press = (NSEvent.mouseLocation, NSPasteboard(name: .drag).changeCount, onText)
             octopus.click()
         case .leftMouseUp: press = nil
         case .rightMouseDown: octopus.squirtInk()
@@ -100,21 +102,42 @@ final class App: NSObject, NSApplicationDelegate {
     }
 
     @objc private func menuOpened() {
+        guard !paused else { return }
         octopus.menuOpened()
+        // The menu appears a moment after this, and submenus come and go.
+        menuTimer?.invalidate()
+        menuTimer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in self?.octopus.menus = App.menuFrames() }
+        RunLoop.main.add(menuTimer!, forMode: .common)
         // An app that quits with an open menu never reports that it closed.
         NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(menuClosed), object: nil)
         perform(#selector(menuClosed), with: nil, afterDelay: 60)
     }
 
-    @objc private func menuClosed() { octopus.menuClosed() }
+    @objc private func menuClosed() {
+        menuTimer?.invalidate()
+        octopus.menuClosed()
+    }
+
+    /// Window frames need no privacy permission. They count from the top of the first screen.
+    private static func menuFrames() -> [(low: V2, high: V2)] {
+        let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
+        let top = Float(NSScreen.screens.first?.frame.maxY ?? 0)
+        return windows.compactMap { window in
+            guard window[kCGWindowLayer as String] as? Int == Int(CGWindowLevelForKey(.popUpMenuWindow)),
+                  let bounds = window[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: bounds) else { return nil }
+            return (V2(Float(frame.minX), top - Float(frame.maxY)), V2(Float(frame.maxX), top - Float(frame.minY)))
+        }
+    }
 
     @objc private func appDidLaunch() { octopus.isBusy = false }
 
     /// Dragging a file, picture or text fills the drag pasteboard. Moving a window or selecting text does not.
+    /// A selection starts with the text pointer.
     private func currentDrag(_ mouse: NSPoint) -> Drag {
         if NSEvent.pressedMouseButtons & 1 == 0 { press = nil }
         guard let press, hypot(press.point.x - mouse.x, press.point.y - mouse.y) > 5 else { return .none }
-        return NSPasteboard(name: .drag).changeCount != press.pasteboard ? .push : .tow
+        return NSPasteboard(name: .drag).changeCount != press.pasteboard ? .push : press.onText ? .select : .tow
     }
 
     @objc private func frame(_ link: CADisplayLink) {

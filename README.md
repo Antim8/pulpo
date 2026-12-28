@@ -43,9 +43,10 @@ Pulpo has no Dock icon. Look for the 🐙 in the menu bar:
 | Click 5 times fast | Cheers with stars and rainbow skin |
 | Right-click | Squirts ink at the click point |
 | Middle-click | Twirls |
-| Open any menu | Shrinks to half size and sits beside it until the menu closes |
+| Open any menu | Shrinks to half size and sits beside it and its submenus until the menu closes |
 | Scroll | Climbs a strand of kelp that moves with the page |
 | Drag a file | Gets behind it and pushes, and is proud when you drop it |
+| Select text | Moves out of the way, behind the selection |
 | Drag anything else | Holds on and dangles |
 | Shake gently / hard | Shows colour waves / turns pale and dizzy |
 | Change the volume / mute | Sings / covers its mouth |

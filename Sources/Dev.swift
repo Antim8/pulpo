@@ -131,7 +131,58 @@ enum Dev {
         wait(3)
         check(octopus.size == 1 && simd_distance(octopus.position, pointer) < 95, "it grows back and follows again")
 
+        octopus.click()
+        wait(1)
+        pointer.x += 2500
+        var trail = 0
+        for _ in 0..<60 { wait(1 / 60.0); trail = max(trail, octopus.clear.vertices.count) }
+        check(trail > 1500, "it leaves bubbles while jetting, also after a click")
+
         octopus.bounds = (V2(0, 0), V2(1400, 900))
+        // Menus as macOS places them: at the edges, too wide for the right side, with a submenu, from the menu bar.
+        let openMenus: [(spot: V2, frames: [(low: V2, high: V2)])] = [
+            (V2(60, 400), [(V2(60, 100), V2(310, 400))]),
+            (V2(5, 400), [(V2(5, 100), V2(255, 400))]),
+            (V2(1390, 400), [(V2(990, 100), V2(1390, 400))]),
+            (V2(700, 60), [(V2(700, 60), V2(950, 460))]),
+            (V2(500, 500), [(V2(500, 200), V2(750, 500)), (V2(250, 150), V2(500, 450))]),
+            (V2(300, 910), [(V2(280, 500), V2(530, 900))]),
+        ]
+        for menu in openMenus {
+            pointer = menu.spot
+            wait(3)
+            octopus.menuOpened()
+            wait(0.3)
+            octopus.menus = menu.frames
+            wait(2)
+            for vertex in octopus.solid.vertices {
+                let point = (V2(vertex.position.x, vertex.position.y) + octopus.position) * octopus.size
+                for frame in menu.frames {
+                    check(point.x < frame.low.x || point.x > frame.high.x || point.y < frame.low.y || point.y > frame.high.y,
+                          "it covers the menu opened at \(menu.spot), sitting at \(octopus.position * octopus.size)")
+                }
+            }
+            check(!octopus.isMoving, "it sits still beside the menu opened at \(menu.spot)")
+            check(simd_distance(octopus.position * octopus.size, menu.spot) < 330, "it stays near the menu opened at \(menu.spot)")
+            octopus.menuClosed()
+        }
+
+        // Selecting text to the right, then down over the next lines, with it seated on either side.
+        for from in [V2(400, 0), V2(-400, 0)] {
+            pointer = V2(700, 600) + from
+            wait(3)
+            pointer = V2(700, 600)
+            wait(3)
+            for i in 0..<150 {
+                pointer += i < 60 ? V2(3, 0) : V2(0, -2)
+                wait(1 / 60.0, .select)
+                guard i > 45 else { continue }   // time to step aside
+                let lowest = octopus.solid.vertices.map { $0.position.y }.min()! + octopus.position.y
+                check(lowest > pointer.y - 8 || touch() > 100, "it covers the lines you select next, \(pointer.y - lowest) below the pointer")
+            }
+            check(touch() > 4, "it does not cover the end of the selection")
+        }
+
         for corner in [V2(0, 0), V2(1400, 0), V2(0, 900), V2(1400, 900)] {
             pointer = corner
             wait(4)
