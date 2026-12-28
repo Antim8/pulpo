@@ -8,7 +8,7 @@ A small 3D octopus that lives on your Mac's desktop. It follows your pointer at 
 
 - **Native and small:** plain Swift and Metal, no dependencies, about 27 MB of memory.
 - **No permissions:** it never asks for Accessibility, Screen Recording or Input Monitoring.
-- **Private:** no network access, no analytics. Settings stay on your Mac.
+- **Private:** no network access, no analytics. Settings stay on your Mac. When it types along, macOS only tells it how many keys were pressed, never which.
 
 ## Getting started
 
@@ -26,14 +26,27 @@ Pulpo has no Dock icon. Look for the 🐙 in the menu bar:
 
 | Menu item | What it does |
 |---|---|
-| Pause / Resume | Hides the octopus and stops all animation |
-| Pause Shortcut | ⌃⌥⌘P pauses and resumes in every app; pick another one or turn it off |
-| Colour | Coral, Lagoon, Grape, Mango or Deep Sea |
-| Size | Small, Medium or Large |
-| Sounds | Small bubble sounds, off at first |
-| Hide in Full Screen | Stays away from full-screen films, games and slides, on at first |
-| Start at Login | Opens Pulpo when you log in, off at first. Move the app to Applications before you turn this on |
+| Pause / Resume | Hides the octopus and stops all animation. ⌃⌥⌘P does the same in every app |
+| Hide in … | Stays away from the app you are using |
+| Focus for 25 Minutes | It keeps still and the menu bar counts down; at the end it cheers and suggests a break |
+| Play | Drop a shrimp for it to hunt, let it hide in a shell or open a jar |
+| Second Octopus | A friend that follows the first one and answers its gestures |
+| Colour, Pattern, Hat, Size, Sounds | How it looks and whether you hear it |
+| All Animations… | Every animation in a window, slowed down and with joints if you like |
+| Settings… | Everything else |
 | Quit Pulpo | Quits |
+
+### Settings
+
+- **General:** size, colour, pattern and hat with a live preview, the second octopus, sounds and their volume, start at login, whether it shows up in screenshots and video calls, and the pause shortcut.
+- **Behaviour:** speed, distance to the pointer, size beside menus, when it naps and whether it does so in a corner, turning see-through over text, the length of the focus timer, and a switch for every reaction.
+- **Apps:** apps it stays away from, and whether it hides in full screen.
+
+Three colours adapt: *Accent Colour* follows the Mac, *Camouflage* takes the colour of the desktop picture around it, and *Your Colour* is free. The hat *On Holidays* appears only around Halloween, Christmas and New Year.
+
+Sounds are off at first. They stay silent while any app uses the microphone, for example in calls.
+
+Move the app to Applications before you turn on *Start at login*.
 
 ## What it reacts to
 
@@ -51,9 +64,12 @@ Pulpo has no Dock icon. Look for the 🐙 in the menu bar:
 | Drag a file | Gets behind it and pushes, and is proud when you drop it |
 | Select text | Moves out of the way, behind the selection |
 | Drag anything else | Holds on and dangles |
+| Move slowly back and forth over it | Purrs, with hearts |
+| Type | Types along on a tiny keyboard |
 | Shake gently / hard | Shows colour waves / turns pale and dizzy |
 | Change the volume / mute | Sings / covers its mouth |
 | Start an app | Juggles pearls until the app is ready |
+| Run low on battery / connect the charger | Gets pale and sleepy / perks up with sparks |
 | Pause for a few seconds | Settles, strolls around the pointer, waves, looks around, scratches, juggles or plays rock |
 | Move to another display | Dives, then pops up beside the pointer over there |
 | Watch something in full screen | Hides, then comes back with a wave |
@@ -67,13 +83,13 @@ When *Reduce Motion* is on in System Settings → Accessibility, Pulpo does not 
 
 There are no sprites or model files. A small rig, one body and eight arms, is posed in code for every frame and drawn with Metal in a transparent window that ignores the mouse.
 
-1. **Watch.** macOS reports mouse buttons, scrolling, menus, app launches and volume changes. The pointer position is read once per frame.
+1. **Watch.** macOS reports mouse buttons, scrolling, menus, app launches, volume and battery changes. The pointer position and the number of pressed keys are read once per frame.
 2. **Decide.** The octopus has its own position. It notices when you leave, picks a side to sit on, and chooses to crawl, hop or jet by speed.
 3. **Pose.** Continuous states such as walking, pushing and napping are blended. One-shot clips such as a slap go on top.
 4. **Follow through.** While crawling, each arm tip stays planted until the body has moved past it. Every arm joint chases its goal, the tip slowest, so clips blend without snapping.
 5. **Draw.** One mesh for solid parts and one for see-through effects. It draws 120 frames per second for fast moves, 60 while crawling, 30 to 60 when seated and 15 when napping. In Low Power Mode it stays at 60 or less, and it stops while the display is off or the screen is locked.
 
-On an M1 Pro it uses about 7 % of one CPU core when seated, 3 % when napping, 16 % while crawling and up to 25 % while it hops after a pointer that never stops. macOS needs extra time to put the moving window on the screen.
+On an M1 Pro it uses about 7 % of one CPU core when seated, 3 % when napping, 16 % while crawling and up to 25 % while it hops after a pointer that never stops. A second octopus adds about half of that when both are seated. macOS needs extra time to put the moving window on the screen.
 
 | File | Contents |
 |---|---|
@@ -81,21 +97,32 @@ On an M1 Pro it uses about 7 % of one CPU core when seated, 3 % when napping, 16
 | `Sources/Clips.swift` | One-shot animations and the pose they change |
 | `Sources/Mesh.swift` | Tubes, balls and stars that everything is made of |
 | `Sources/Renderer.swift` | Metal renderer and shader |
-| `Sources/App.swift` | Window, system events, menu bar |
+| `Sources/Looks.swift` | Patterns, hats, toys, camouflage |
+| `Sources/App.swift` | System events, menu bar, focus timer |
+| `Sources/Pet.swift` | One octopus with its window |
+| `Sources/Settings.swift` | Stored settings and the settings window |
+| `Sources/Gallery.swift` | Window with all animations, live preview |
 | `Sources/Windows.swift` | Finds open menus and full-screen windows |
 | `Sources/Shortcut.swift` | Keyboard shortcut for pausing |
-| `Sources/Volume.swift`, `Sources/Sounds.swift` | Volume watcher, computed sounds |
+| `Sources/Volume.swift`, `Sources/Power.swift` | Volume, microphone and battery watchers |
+| `Sources/Sounds.swift` | Sounds, computed in code |
 | `Sources/Dev.swift` | Self-test, icon and animation overview |
 
 ## Development
 
-`./build.sh` compiles, runs the self-test, renders the icon and signs the app for this Mac. The self-test plays every animation and checks the behaviour: following, sitting, hitting the click point, pushing from behind, staying on the screen, making room for menus and selected text, recognising full screen, changing displays, the shortcut, Reduce Motion, napping and waking.
+`./build.sh` compiles, runs the self-test, renders the icon and signs the app for this Mac. The self-test plays every animation and checks the behaviour: following, sitting, hitting the click point, pushing from behind, staying on the screen, making room for menus and selected text, recognising full screen, changing displays, the shortcut, Reduce Motion, typing, petting, toys, the second octopus, napping and waking. GitHub runs the same script on every push to `main` and on pull requests.
 
 ```bash
 build/Pulpo.app/Contents/MacOS/Pulpo --self-test
 ```
 
-To add an animation, add a case to `Clip` in `Clips.swift`, give it a length and a pose, and list it in `Dev.swift` so that it is tested and shown in the overview.
+For other Macs, build for both processors and sign with an Apple Developer ID. Such a copy still has to be notarised:
+
+```bash
+ARCHS="arm64 x86_64" SIGN="Developer ID Application: …" ./build.sh
+```
+
+To add an animation, add a case to `Clip` in `Clips.swift`, give it a length and a pose, and list it in `Dev.swift` so that it is tested and shown in the app and the overview.
 
 To refresh the overview picture (needs [ffmpeg](https://ffmpeg.org)):
 
@@ -108,6 +135,7 @@ ffmpeg -y -framerate 25 -i build/frames/%03d.png -vf "scale=1080:-1:flags=lanczo
 
 - It hides within about a second after something goes full screen. It stays visible in Split View.
 - Apps that draw their own menus do not report them to macOS, so Pulpo stays big there.
+- *Camouflage* reads only the desktop pictures that come with macOS. With your own picture it uses a light or dark grey, because reading it could make macOS ask for permission.
 - The app is signed for local use only. A copy you send to another Mac is blocked at first launch.
 
 Plans and ideas are in the [issues](https://github.com/Antim8/pulpo/issues).

@@ -103,7 +103,7 @@ private struct GeneralSettings: View {
             Section {
                 Toggle(isOn: $friend) {
                     Text("A second octopus")
-                    Text("Needs about twice the computing time")
+                    Text("Uses a little more energy")
                 }
                 if friend { Picker("Its colour", selection: $friendColor) { ForEach(App.colors.indices, id: \.self) { Text(App.colors[$0].0) } } }
             }

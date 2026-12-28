@@ -56,7 +56,9 @@ final class Sounds {
         case .shell: return slide(420, 190, 0.35)
         case .jar: return (2.7, { t in
             // Scrapes while it unscrews, then a plop.
-            t < 2.2 ? .random(in: -0.16...0.16) * max(sin(t * 18), 0) : sin(2 * .pi * (380 * (t - 2.2) + 3000 * (t - 2.2) * (t - 2.2))) * exp(-(t - 2.2) * 24)
+            if t < 2.2 { return .random(in: -0.16...0.16) * max(sin(t * 18), 0) }
+            let s = t - 2.2, turns = 380 * s + 3000 * s * s
+            return sin(2 * .pi * turns) * exp(-s * 24)
         })
         case .hop: return (0.08, { t in tone(210 - 700 * t, t) * exp(-t * 40) * 0.6 })
         case .jet: return (0.22, { t in .random(in: -0.4...0.4) * exp(-t * 15) + tone(170, t) * exp(-t * 20) * 0.3 })
