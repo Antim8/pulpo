@@ -504,11 +504,17 @@ enum Dev {
         wait(3)
         pointer += V2(70, 0)
         var rates: Set<Float> = []
-        for _ in 0..<90 { wait(1 / 60.0); if octopus.isMoving { rates.insert(octopus.frameRate) } }
-        check(rates.contains(60), "crawling gets 60 frames per second, not \(rates)")
+        for _ in 0..<90 { wait(1 / 60.0); rates.insert(octopus.frameRate) }
+        check(rates == [120], "everything that moves gets 120 frames per second, not \(rates)")
+        octopus.ignored = [.gestures, .strolls]
+        wait(6)
+        check(octopus.frameRate == 30, "it saves battery at rest, but gets \(octopus.frameRate)")
+        octopus.ignored = []
         pointer += V2(1500, 0)
         wait(0.4)
         check(octopus.frameRate == 120, "fast moves get 120 frames per second")
+        wait(30)
+        check(octopus.isAsleep && octopus.frameRate == 15, "it saves the most asleep")
         print("self-test passed (\(demos.count) animations)")
     }
 

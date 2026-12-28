@@ -88,9 +88,9 @@ There are no sprites or model files. A small rig, one body and eight arms, is po
 2. **Decide.** The octopus has its own position. It notices when you leave, picks a side to sit on, and chooses to crawl, hop or jet by speed.
 3. **Pose.** Continuous states such as walking, pushing and napping are blended. One-shot clips such as a slap go on top.
 4. **Follow through.** While crawling, each arm tip stays planted until the body has moved past it. Every arm joint chases its goal, the tip slowest, so clips blend without snapping.
-5. **Draw.** One mesh for solid parts and one for see-through effects. It draws 120 frames per second for fast moves, 60 while crawling, 30 to 60 when seated and 15 when napping. In Low Power Mode it stays at 60 or less, and it stops while the display is off or the screen is locked.
+5. **Draw.** One mesh for solid parts and one for see-through effects. It draws 120 frames per second whenever something moves, 30 at rest and 15 when napping. Each picture appears together with the window's new position, so it does not tremble on the way. In Low Power Mode it stays at 60 or less, and it stops while the display is off or the screen is locked.
 
-On an M1 Pro it uses about 7 % of one CPU core when seated, 3 % when napping, 16 % while crawling and up to 25 % while it hops after a pointer that never stops. A second octopus adds about half of that when both are seated. macOS needs extra time to put the moving window on the screen.
+On an M1 Pro it uses about 5 % of one CPU core at rest, 3 % when napping, 12 % while it watches a moving pointer and up to 19 % while it follows one that never stops. A second octopus adds about half of that when both are seated. macOS needs extra time to put the moving window on the screen.
 
 | File | Contents |
 |---|---|

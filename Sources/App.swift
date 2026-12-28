@@ -229,8 +229,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
         let pressed = CGEventSource.counterForEventType(.combinedSessionState, eventType: .keyDown)
         if pressed != keys && keys != 0 { octopus.type(Int(pressed &- keys)) }
         keys = pressed
-        let elapsed = Float(link.timestamp - lastFrame), pointer = V2(Float(mouse.x), Float(mouse.y))
-        lastFrame = link.timestamp
+        // The time at which this frame will be seen, so steps stay even when the frame rate changes.
+        let elapsed = Float(link.targetTimestamp - lastFrame), pointer = V2(Float(mouse.x), Float(mouse.y))
+        lastFrame = link.targetTimestamp
         octopus.step(elapsed, pointer: pointer, drag: currentDrag(mouse))
         pet.draw()
         if let friend {

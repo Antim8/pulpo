@@ -122,12 +122,11 @@ final class Octopus {
         var age: Float = 0
     }
 
-    /// Fast while it moves, slower when it sits, to save battery.
+    /// Fast whenever something moves, slower at rest to save battery. At rest it moves less than a pixel per frame anyway.
     var frameRate: Float {
-        if speed > 150 || pop < 1 || lastDrag != .none || size != wantedSize || climb > 0.1 || clip == .tap { return 120 }
-        if isMoving { return 60 }   // crawling looks the same and costs a third less
-        if isAsleep { return 15 }
-        return clip != nil || time - lastActive < 1.5 ? 60 : 30
+        if isMoving || pop < 1 || lastDrag != .none || size != wantedSize || climb > 0.1 || clip != nil || snack != nil { return 120 }
+        if isAsleep { return sleepiness > 0.95 ? 15 : 60 }
+        return time - max(lastActive, arrived) < 1.5 ? 120 : holding > 0.02 ? 60 : 30
     }
 
     private var wantedSize: Float { menuSpot == nil ? fullSize : fullSize * menuSize }

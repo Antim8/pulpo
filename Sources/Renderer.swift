@@ -120,9 +120,11 @@ final class Renderer {
     }
 
     func draw(_ solid: Mesh, _ clear: Mesh, _ look: Look, to layer: CAMetalLayer) {
-        guard let drawable = layer.nextDrawable() else { return }
-        encode(solid, clear, look, into: drawable.texture)?.present(drawable)
+        guard let drawable = layer.nextDrawable(), let commands = encode(solid, clear, look, into: drawable.texture) else { return }
         finish()
+        // The picture appears together with the window's new position. Otherwise it trembles while the window moves.
+        commands.waitUntilScheduled()
+        drawable.present()
     }
 
     /// Renders one square picture off screen, for the icon and the clip overview.
@@ -225,6 +227,7 @@ final class MetalView: NSView {
         metal.device = device
         metal.pixelFormat = .bgra8Unorm
         metal.isOpaque = false
+        metal.presentsWithTransaction = true
         metal.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
         layer = metal
         wantsLayer = true
