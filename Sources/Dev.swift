@@ -167,6 +167,30 @@ enum Dev {
             octopus.menuClosed()
         }
 
+        // Ink from the right-click that opened the menu, with the menu seen a moment later, as on a real Mac.
+        for (seat, isInkFirst) in [(V2(-300, 0), true), (V2(300, 0), true), (V2(300, 0), false)] {
+            let menu = (low: V2(700, 200), high: V2(950, 500))
+            pointer = V2(700, 500) + seat
+            wait(3)
+            pointer = V2(700, 500)
+            wait(3)
+            if isInkFirst { octopus.squirtInk(); wait(0.2); octopus.menuOpened() } else { octopus.menuOpened(); octopus.squirtInk() }
+            wait(0.3)
+            octopus.menus = [menu]
+            var most = 0
+            for _ in 0..<150 {
+                wait(1 / 60.0)
+                guard !octopus.isMoving else { continue }
+                most = max(most, octopus.clear.vertices.count)
+                for vertex in octopus.clear.vertices {
+                    let point = (V2(vertex.position.x, vertex.position.y) + octopus.position) * octopus.size
+                    check(point.x < menu.low.x || point.x > menu.high.x || point.y < menu.low.y || point.y > menu.high.y, "ink covers the menu")
+                }
+            }
+            check(most > 1000, "it still squirts ink beside the menu")
+            octopus.menuClosed()
+        }
+
         // Selecting text to the right, then down over the next lines, with it seated on either side.
         for from in [V2(400, 0), V2(-400, 0)] {
             pointer = V2(700, 600) + from
@@ -269,6 +293,16 @@ enum Dev {
         pointer = V2(-3000, 50)
         wait(0.1)
         check(simd_distance(octopus.position, pointer) < 60 && octopus.clip == .wave, "it comes back beside the pointer and waves")
+        pointer += V2(120, 0)
+        wait(0.4)
+        wait(3)
+        pointer += V2(70, 0)
+        var rates: Set<Float> = []
+        for _ in 0..<90 { wait(1 / 60.0); if octopus.isMoving { rates.insert(octopus.frameRate) } }
+        check(rates.contains(60), "crawling gets 60 frames per second, not \(rates)")
+        pointer += V2(1500, 0)
+        wait(0.4)
+        check(octopus.frameRate == 120, "fast moves get 120 frames per second")
         print("self-test passed (\(demos.count) animations)")
     }
 

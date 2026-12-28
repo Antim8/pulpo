@@ -43,7 +43,7 @@ Pulpo has no Dock icon. Look for the 🐙 in the menu bar:
 | Point at something underneath it | Steps aside |
 | Click | Slaps the click point; from far away it leaps over first |
 | Click 5 times fast | Cheers with stars and rainbow skin |
-| Right-click | Squirts ink at the click point |
+| Right-click | Squirts ink at the click point; if a menu opens, it squirts away from it |
 | Middle-click | Twirls |
 | Open any menu | Shrinks to half size and sits beside it and its submenus until the menu closes |
 | Scroll | Climbs a strand of kelp that moves with the page |
@@ -69,9 +69,9 @@ There are no sprites or model files. A small rig, one body and eight arms, is po
 2. **Decide.** The octopus has its own position. It notices when you leave, picks a side to sit on, and chooses to crawl, hop or jet by speed.
 3. **Pose.** Continuous states such as walking, pushing and napping are blended. One-shot clips such as a slap go on top.
 4. **Follow through.** While crawling, each arm tip stays planted until the body has moved past it. Every arm joint chases its goal, the tip slowest, so clips blend without snapping.
-5. **Draw.** One mesh for solid parts and one for see-through effects. It draws at up to 120 frames per second while moving, 30 to 60 when seated and 15 when napping.
+5. **Draw.** One mesh for solid parts and one for see-through effects. It draws 120 frames per second for fast moves, 60 while crawling, 30 to 60 when seated and 15 when napping. In Low Power Mode it stays at 60 or less, and it stops while the display is off or the screen is locked.
 
-On an M1 Pro it uses about 7 % of one CPU core when seated and 3 % when napping.
+On an M1 Pro it uses about 7 % of one CPU core when seated, 3 % when napping, 16 % while crawling and up to 25 % while it hops after a pointer that never stops. macOS needs extra time to put the moving window on the screen.
 
 | File | Contents |
 |---|---|

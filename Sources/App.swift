@@ -20,8 +20,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var lastFrame = 0.0
     private var press: (point: NSPoint, pasteboard: Int, onText: Bool)?
     private var menuTimer: Timer?
-    private var paused = false, isFullScreen = false
-    private var isHidden: Bool { paused || isFullScreen }
+    private var paused = false, isFullScreen = false, isLocked = false, isDisplayAsleep = false
+    private var isHidden: Bool { paused || isFullScreen || isLocked || isDisplayAsleep }
     private var loginItem: NSMenuItem!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -57,6 +57,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         workspace.addObserver(self, selector: #selector(appDidLaunch), name: NSWorkspace.didLaunchApplicationNotification, object: nil)
         workspace.addObserver(self, selector: #selector(checkFullScreen), name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
         workspace.addObserver(self, selector: #selector(checkMotion), name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+        workspace.addObserver(self, selector: #selector(displaySlept), name: NSWorkspace.screensDidSleepNotification, object: nil)
+        workspace.addObserver(self, selector: #selector(displayWoke), name: NSWorkspace.screensDidWakeNotification, object: nil)
         // Not every game or slide show gets its own Space, and the pointer may change displays.
         Timer.scheduledTimer(timeInterval: 1, target: self, selector: #selector(checkFullScreen), userInfo: nil, repeats: true).tolerance = 0.3
         let menus = DistributedNotificationCenter.default()
@@ -64,6 +66,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                           object: nil, suspensionBehavior: .deliverImmediately)
         menus.addObserver(self, selector: #selector(menuClosed), name: .init("com.apple.HIToolbox.endMenuTrackingNotification"),
                           object: nil, suspensionBehavior: .deliverImmediately)
+        menus.addObserver(self, selector: #selector(screenLocked), name: .init("com.apple.screenIsLocked"), object: nil, suspensionBehavior: .deliverImmediately)
+        menus.addObserver(self, selector: #selector(screenUnlocked), name: .init("com.apple.screenIsUnlocked"), object: nil, suspensionBehavior: .deliverImmediately)
         octopus.onClip = { [weak self] in self?.playSound(for: $0) }
 
         link = view.displayLink(target: self, selector: #selector(frame))
@@ -78,7 +82,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func checkMotion() { octopus.isCalm = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
     @objc private func checkFullScreen() {
-        guard !paused else { return }
+        guard !paused, !isLocked, !isDisplayAsleep else { return }
         var now = false
         if settings.bool(forKey: "hideInFullScreen"),
            let screen = NSScreen.screens.first(where: { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) })?.frame {
@@ -89,6 +93,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !now { octopus.appear() }
         showOrHide()
     }
+
+    // Nobody looks, so do not draw.
+    @objc private func displaySlept() { isDisplayAsleep = true; showOrHide() }
+    @objc private func displayWoke() { isDisplayAsleep = false; showOrHide() }
+    @objc private func screenLocked() { isLocked = true; showOrHide() }
+    @objc private func screenUnlocked() { isLocked = false; octopus.appear(); showOrHide() }
 
     private func showOrHide() {
         if isHidden { menuClosed() }
@@ -182,7 +192,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         view.fit(scale: window.backingScaleFactor)
         renderer.draw(octopus.solid, octopus.clear, look, to: view.metal)
 
-        let rate = octopus.frameRate
+        let rate = min(octopus.frameRate, ProcessInfo.processInfo.isLowPowerModeEnabled ? 60 : 120)
         if link.preferredFrameRateRange.preferred != rate {
             link.preferredFrameRateRange = CAFrameRateRange(minimum: min(rate, 60), maximum: rate, preferred: rate)
         }

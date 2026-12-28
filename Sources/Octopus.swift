@@ -70,6 +70,7 @@ final class Octopus {
     private var pounceUntil = -1.0
     private var pushDirection = V2(1, 0)
     private var menuSpot: V2?              // where a menu opened, in points
+    private var inkWaits = false           // until it has moved off the menu
     private var selectedFrom: V2?          // where a text selection began
     private var lastDrag = Drag.none
 
@@ -102,7 +103,8 @@ final class Octopus {
 
     /// Fast while it moves, slower when it sits, to save battery.
     var frameRate: Float {
-        if isMoving || size != wantedSize || climb > 0.1 || clip == .tap { return 120 }
+        if speed > 150 || lastDrag != .none || size != wantedSize || climb > 0.1 || clip == .tap { return 120 }
+        if isMoving { return 60 }   // crawling looks the same and costs a third less
         if isAsleep { return 15 }
         return clip != nil || time - lastActive < 1.5 ? 60 : 30
     }
@@ -121,6 +123,9 @@ final class Octopus {
         wake()
         menuSpot = pointer * size
         pounceUntil = -1
+        // A right-click squirts ink right where its menu appears.
+        if clip == .ink { clip = nil; inkWaits = true }
+        for i in particles.indices { particles[i].life = min(particles[i].life, particles[i].age + 0.12) }
     }
 
     /// The free spot closest to where the menu opened, in points.
@@ -139,7 +144,7 @@ final class Octopus {
         return free.min { simd_distance($0, spot) < simd_distance($1, spot) } ?? seats[0]
     }
 
-    func menuClosed() { menuSpot = nil; menus = []; wake() }
+    func menuClosed() { menuSpot = nil; menus = []; inkWaits = false; wake() }
 
     /// Comes back beside the pointer and waves.
     func appear() {
@@ -170,7 +175,11 @@ final class Octopus {
         play(.tap)
     }
 
-    func squirtInk() { wake(); clickPoint = pointer; play(.ink) }
+    func squirtInk() {
+        wake()
+        clickPoint = pointer
+        if menuSpot == nil { play(.ink) } else if !isCalm { inkWaits = true; onClip?(.ink) }
+    }
     func twirl() { wake(); play(.twirl) }
 
     /// `points` is how far the page moved on screen.
@@ -237,6 +246,13 @@ final class Octopus {
         }
         if let running = clip, time - clipStart >= Double(running.seconds) { clip = nil }
         if clip == nil && isBusy && !isMoving && !isCalm { play(.juggle); wake() }
+
+        if inkWaits && !menus.isEmpty && !isMoving {
+            inkWaits = false
+            clip = .ink   // not through play(), its sound came with the click
+            clipStart = time
+            nextEmit = time + 0.15
+        }
 
         let before = position
         travel(drag, dt)
@@ -634,9 +650,10 @@ final class Octopus {
                 emit(.star, Self.gold, at: V3(aim.x, aim.y, 32), velocity: V2(cos(a), sin(a)) * 60, life: 0.35, from: 1.8, to: 0.6)
             }
         case .ink:
-            // Squirts towards the click.
+            // Squirts towards the click, or away from an open menu.
             nextEmit = .infinity
-            let way = simd_length(aim) > 1 ? simd_normalize(aim) : V2(0, -1)
+            let away = menus.first.map { position - simd_clamp(position, $0.low / size, $0.high / size) } ?? aim
+            let way = simd_length(away) > 1 ? simd_normalize(away) : V2(0, -1)
             for i in 0..<14 {
                 let spray = V2(.random(in: -24...24), .random(in: -24...24))
                 emit(.ball, V4(0.3, 0.22, 0.5, 0.8), at: V3(way.x * 12, way.y * 12 - 8, -40), velocity: way * Float(30 + i * 9) + spray,
