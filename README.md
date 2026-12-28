@@ -30,6 +30,8 @@ Pulpo has no Dock icon. Look for the 🐙 in the menu bar:
 | Colour | Coral, Lagoon, Grape, Mango or Deep Sea |
 | Size | Small, Medium or Large |
 | Sounds | Small bubble sounds, off at first |
+| Hide in Full Screen | Stays away from full-screen films, games and slides, on at first |
+| Start at Login | Opens Pulpo when you log in, off at first. Move the app to Applications before you turn this on |
 | Quit Pulpo | Quits |
 
 ## What it reacts to
@@ -52,7 +54,12 @@ Pulpo has no Dock icon. Look for the 🐙 in the menu bar:
 | Change the volume / mute | Sings / covers its mouth |
 | Start an app | Juggles pearls until the app is ready |
 | Pause for a few seconds | Settles, strolls around the pointer, waves, looks around, scratches, juggles or plays rock |
+| Watch something in full screen | Hides, then comes back with a wave |
 | Do nothing for 20 seconds | Yawns and naps; wakes with a jump when you leave |
+
+### Reduce Motion
+
+When *Reduce Motion* is on in System Settings → Accessibility, Pulpo does not run after the pointer. It fades out when you leave and fades in beside the pointer once it rests. Only small gestures in place remain: slapping, waving, looking around, scratching, yawning and covering its mouth.
 
 ## How it works
 
@@ -73,12 +80,13 @@ On an M1 Pro it uses about 7 % of one CPU core when seated and 3 % when napping.
 | `Sources/Mesh.swift` | Tubes, balls and stars that everything is made of |
 | `Sources/Renderer.swift` | Metal renderer and shader |
 | `Sources/App.swift` | Window, system events, menu bar |
+| `Sources/Windows.swift` | Finds open menus and full-screen windows |
 | `Sources/Volume.swift`, `Sources/Sounds.swift` | Volume watcher, computed sounds |
 | `Sources/Dev.swift` | Self-test, icon and animation overview |
 
 ## Development
 
-`./build.sh` compiles, runs the self-test, renders the icon and signs the app for this Mac. The self-test plays every animation and checks the behaviour: following, sitting, hitting the click point, pushing from behind, staying on the screen, shrinking for menus, napping and waking.
+`./build.sh` compiles, runs the self-test, renders the icon and signs the app for this Mac. The self-test plays every animation and checks the behaviour: following, sitting, hitting the click point, pushing from behind, staying on the screen, making room for menus and selected text, recognising full screen, Reduce Motion, napping and waking.
 
 ```bash
 build/Pulpo.app/Contents/MacOS/Pulpo --self-test
@@ -95,6 +103,7 @@ ffmpeg -y -framerate 25 -i build/frames/%03d.png -vf "scale=1080:-1:flags=lanczo
 
 ## Known limits
 
+- It hides within about a second after something goes full screen. It stays visible in Split View.
 - Apps that draw their own menus do not report them to macOS, so Pulpo stays big there.
 - It may look cut off for a moment when it moves from one display to another.
 - The app is signed for local use only. A copy you send to another Mac is blocked at first launch.

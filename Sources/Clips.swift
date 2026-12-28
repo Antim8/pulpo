@@ -32,6 +32,9 @@ enum Clip: CaseIterable {
 
     /// Small things it does by itself while you read.
     static let idle: [Clip] = [.wave, .look, .scratch, .yawn, .juggle, .rock, .look]
+
+    /// What is left with Reduce Motion: small gestures in place.
+    static let calm: Set<Clip> = [.tap, .hush, .wave, .look, .scratch, .yawn]
 }
 
 /// What the rig should look like right now. Clips add to it; the rig then moves there smoothly.

@@ -208,6 +208,67 @@ enum Dev {
         check(octopus.clip == .cheer, "five fast clicks make it cheer")
         octopus.volumeChanged(to: 0.5, muted: true)
         check(octopus.clip == .hush, "muting makes it hush")
+
+        // Window lists as measured on a MacBook with a notch, in AppKit coordinates.
+        let screen = CGRect(x: 0, y: 0, width: 1728, height: 1117), zoomed = CGRect(x: 0, y: 0, width: 1728, height: 1084)
+        let bar = ScreenWindow(layer: 24, owner: 1, frame: CGRect(x: 0, y: 1084, width: 1728, height: 33))
+        let desktop = ScreenWindow(layer: Int(CGWindowLevelForKey(.desktopIconWindow)), owner: 2, frame: screen)
+        func full(_ windows: [ScreenWindow]) -> Bool { ScreenWindow.isFullScreen(windows, on: screen, front: 7) }
+        check(!full([bar, desktop]), "an empty desktop is not full screen")
+        check(!full([bar, ScreenWindow(layer: 0, owner: 7, frame: zoomed), desktop]), "a zoomed window is not full screen")
+        check(full([bar, ScreenWindow(layer: 0, owner: 7, frame: zoomed)]), "a window in its own Space is full screen")
+        check(full([ScreenWindow(layer: 1000, owner: 7, frame: screen), bar, desktop]), "a slide show above everything is full screen")
+        check(!full([ScreenWindow(layer: 1000, owner: 8, frame: screen), bar, desktop]), "a see-through overlay of another app is not")
+        let half = CGRect(x: 0, y: 0, width: 860, height: 1084)
+        check(!full([bar, ScreenWindow(layer: 0, owner: 7, frame: half), ScreenWindow(layer: 0, owner: 8, frame: half.offsetBy(dx: 868, dy: 0))]), "Split View is not")
+        let otherScreen = CGRect(x: 1728, y: 0, width: 1920, height: 1080)
+        check(!ScreenWindow.isFullScreen([ScreenWindow(layer: 0, owner: 7, frame: zoomed)], on: otherScreen, front: 7), "the other display is not")
+
+        // Reduce Motion: it never glides, it only changes place while invisible, and only small gestures play.
+        let calm = Octopus()
+        calm.isCalm = true
+        pointer = .zero
+        calm.step(1 / 60, pointer: pointer, drag: .none)
+        func waitCalm(_ seconds: Double, _ drag: Drag = .none, move: V2 = .zero) {
+            for _ in 0..<Int(seconds * 60) {
+                pointer += move
+                let place = calm.position * calm.size, size = calm.size
+                calm.step(1 / 60, pointer: pointer, drag: drag)
+                check(simd_distance(place, calm.position * calm.size) < 0.01 && size == calm.size || calm.opacity == 0, "with Reduce Motion it only moves while invisible")
+                check(calm.clip.map(Clip.calm.contains) ?? true, "with Reduce Motion \(calm.clip!) must not play")
+                checkInside(calm, "Reduce Motion")
+            }
+        }
+        func checkSeat(_ name: String) {
+            let distance = simd_distance(calm.position, pointer)
+            check(calm.opacity == 1 && !calm.isMoving && (26...92).contains(distance), "with Reduce Motion it sits beside the pointer after \(name), but is \(distance) away")
+        }
+        waitCalm(1)
+        waitCalm(1, move: V2(20, 0))
+        check(calm.opacity == 0, "with Reduce Motion it stays away while the pointer moves")
+        waitCalm(1)
+        checkSeat("moving")
+        waitCalm(0.5, .push, move: V2(9, 0)); waitCalm(0.5, .tow, move: V2(9, 0)); waitCalm(1)
+        checkSeat("dragging")
+        calm.squirtInk(); calm.twirl(); calm.scroll(40); calm.volumeChanged(to: 0.5, muted: false); waitCalm(0.5)
+        for i in 0..<60 { waitCalm(1 / 60.0, move: V2((i / 6) % 2 == 0 ? 60 : -60, 0)) }
+        waitCalm(1)
+        checkSeat("shaking")
+        calm.isBusy = true; waitCalm(1); calm.isBusy = false
+        calm.menuOpened(); waitCalm(1)
+        check(calm.size == 0.5 && calm.opacity == 1, "with Reduce Motion it still shrinks for menus")
+        calm.menuClosed(); waitCalm(1.5)
+        check(calm.size == 1, "with Reduce Motion it grows back")
+        checkSeat("a menu")
+        waitCalm(Octopus.sleepDelay + 12)
+        check(calm.isAsleep, "with Reduce Motion it still naps")
+        waitCalm(0.1, move: V2(100, 0)); waitCalm(1)
+        checkSeat("a nap")
+
+        octopus.appear()
+        pointer = V2(-3000, 50)
+        wait(0.1)
+        check(simd_distance(octopus.position, pointer) < 60 && octopus.clip == .wave, "it comes back beside the pointer and waves")
         print("self-test passed (\(demos.count) animations)")
     }
 

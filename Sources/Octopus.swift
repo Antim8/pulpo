@@ -49,6 +49,8 @@ final class Octopus {
     var tint = V3(1, 0.45, 0.42)
     var bounds: (low: V2, high: V2)?       // the screen it should stay on, in points
     var menus: [(low: V2, high: V2)] = []  // open menus and submenus, in points
+    var isCalm = false                     // Reduce Motion: fades from place to place, no wild moves
+    private(set) var opacity: Float = 1
     var isBusy = false                     // keeps juggling while an app starts
     var onClip: ((Clip) -> Void)?
     private(set) var solid = Mesh(), clear = Mesh()
@@ -139,6 +141,16 @@ final class Octopus {
 
     func menuClosed() { menuSpot = nil; menus = []; wake() }
 
+    /// Comes back beside the pointer and waves.
+    func appear() {
+        isPlaced = false
+        lastPointer = nil
+        velocity = .zero
+        isMoving = false
+        wake()
+        play(.wave)
+    }
+
     func click() {
         wake()
         guard menuSpot == nil else { return }   // choosing a menu item
@@ -147,7 +159,7 @@ final class Octopus {
         if clicks.count >= 5 { clicks = []; play(.cheer); return }
         guard clip != .cheer else { return }
         // Too far away: leap over first, slap on arrival.
-        if simd_distance(position, pointer) < Self.slapReach { slap() } else { pounceUntil = time + 1.2 }
+        if simd_distance(position, pointer) < Self.slapReach { slap() } else if !isCalm { pounceUntil = time + 1.2 }
     }
 
     private func slap() {
@@ -164,7 +176,7 @@ final class Octopus {
     /// `points` is how far the page moved on screen.
     func scroll(_ points: Float) {
         wake()
-        guard menuSpot == nil else { return }
+        guard menuSpot == nil, !isCalm else { return }
         climb = 1
         climbPhase -= simd_clamp(points * 0.035, -0.9, 0.9)
         kelpTravel -= points / size
@@ -179,9 +191,10 @@ final class Octopus {
     }
 
     /// Walks around the pointer and sits down on the other side.
-    func stroll() { side = -side; isStrolling = true; isMoving = true }
+    func stroll() { guard !isCalm else { return }; side = -side; isStrolling = true; isMoving = true }
 
     func play(_ next: Clip) {
+        guard !isCalm || Clip.calm.contains(next) else { return }
         clip = next
         clipStart = time
         nextEmit = time + (next == .tap ? 0.13 : 0.15)
@@ -197,7 +210,9 @@ final class Octopus {
         let dt = simd_clamp(frameTime, 0.001, 0.07)
         time += Double(dt)
         var drag = menuSpot == nil ? wantedDrag : .none   // press, slide and release also picks menu items
-        if size != wantedSize {
+        if isCalm && drag != .select { drag = .none }
+        if !isCalm { opacity = 1 }
+        if size != wantedSize && !isCalm {
             let next = mix(size, wantedSize, 1 - exp(-dt * 12))
             size = abs(next - wantedSize) < 0.004 ? wantedSize : next
         }
@@ -221,7 +236,7 @@ final class Octopus {
             play(strength == .hard ? .dizzy : .shimmer)
         }
         if let running = clip, time - clipStart >= Double(running.seconds) { clip = nil }
-        if clip == nil && isBusy && !isMoving { play(.juggle); wake() }
+        if clip == nil && isBusy && !isMoving && !isCalm { play(.juggle); wake() }
 
         let before = position
         travel(drag, dt)
@@ -239,7 +254,7 @@ final class Octopus {
             squashSpeed += (-squash * 260 - squashSpeed * 13) * dt / 4
             squash = simd_clamp(squash + squashSpeed * dt / 4, -0.3, 0.3)
         }
-        build(settle(into: currentPose(dt), dt), moved: position - before, dt)
+        build(settle(into: currentPose(dt), dt), moved: isCalm ? .zero : position - before, dt)
     }
 
     /// Decides where to go and moves there at its own pace.
@@ -297,6 +312,22 @@ final class Octopus {
         }
         if let bounds { goal = simd_clamp(goal, bounds.low / size + 34, bounds.high / size - 34) }
         if menuSpot != nil && simd_distance(goal, position) > 3 { isMoving = true }
+
+        if isCalm {
+            // Fade out, wait until the pointer rests, fade in beside it.
+            velocity = .zero
+            if size != wantedSize { isMoving = true }
+            opacity = simd_clamp(opacity + (isMoving ? -dt : dt) / 0.2, 0, 1)
+            if isMoving && opacity == 0 {
+                if size != wantedSize { size = wantedSize }
+                else if simd_length(pointerSpeed) < 60 {
+                    position = goal
+                    isMoving = false
+                    arrived = time
+                }
+            }
+            return
+        }
 
         if isMoving && clip != .dizzy {
             let gap = goal - position, left = simd_length(gap)
