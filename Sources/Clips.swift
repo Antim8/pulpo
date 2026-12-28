@@ -1,6 +1,6 @@
 import simd
 
-enum Eyes { case open, wide, closed, happy, wink, strain, dizzy }
+enum Eyes { case open, wide, closed, happy, wink, strain, dizzy, sleepy }
 enum Mouth { case smile, gasp, wide }
 
 /// One-shot clips. Sitting, crawling, hopping, jetting, climbing, pushing, dangling and napping are
@@ -8,6 +8,7 @@ enum Mouth { case smile, gasp, wide }
 enum Clip: CaseIterable {
     case tap, ink, twirl, cheer, shimmer, dizzy, sing, hush, juggle, proud, wake
     case wave, look, scratch, yawn, rock
+    case purr, spark, munch, hide, jar
 
     var seconds: Float {
         switch self {
@@ -27,6 +28,11 @@ enum Clip: CaseIterable {
         case .scratch: 1.9
         case .yawn: 2
         case .rock: 3
+        case .purr: 1.6
+        case .spark: 1.5
+        case .munch: 2.6
+        case .hide: 4.4
+        case .jar: 4.6
         }
     }
 
@@ -34,7 +40,32 @@ enum Clip: CaseIterable {
     static let idle: [Clip] = [.wave, .look, .scratch, .yawn, .juggle, .rock, .look]
 
     /// What is left with Reduce Motion: small gestures in place.
-    static let calm: Set<Clip> = [.tap, .hush, .wave, .look, .scratch, .yawn]
+    static let calm: Set<Clip> = [.tap, .hush, .wave, .look, .scratch, .yawn, .purr, .munch, .hide, .jar]
+
+    /// It stays where it is until these are over.
+    static let still: Set<Clip> = [.purr, .munch, .hide, .jar]
+
+    var sound: Sound? {
+        switch self {
+        case .tap: .pop
+        case .ink: .ink
+        case .twirl: .twirl
+        case .cheer: .cheer
+        case .shimmer: .shimmer
+        case .dizzy: .dizzy
+        case .sing: .sing
+        case .juggle: .juggle
+        case .proud: .proud
+        case .wake: .wake
+        case .yawn: .yawn
+        case .purr: .purr
+        case .spark: .spark
+        case .munch: .munch
+        case .hide: .shell
+        case .jar: .jar
+        case .hush, .wave, .look, .scratch, .rock: nil
+        }
+    }
 }
 
 /// What the rig should look like right now. Clips add to it; the rig then moves there smoothly.
@@ -180,6 +211,47 @@ struct Pose {
             arms(13, 6, 2, on)
             wave = 1 - on
             gaze = V2(sin(t * 3.2) > 0 ? 1.8 : -1.8, 0) * on
+        case .purr:
+            roll += sin(t * 5) * 0.09 * on
+            squash = -0.07 * on + sin(t * 26) * 0.008 * on
+            shimmer = 0.45 * on
+            arms(33, 16, 8, on)
+            eyes = .happy
+        case .spark:
+            let jolt = 1 - ramp(0.1, 0.4, u)
+            shift.x += sin(t * 70) * 1.3 * jolt
+            squash = 0.12 * on
+            for (arm, x) in [(Self.left, Float(-26)), (Self.right, 26)] { reach(arm, x, 20 + sin(t * 9) * 3, 8, on) }
+            hop += abs(sin(t * 8)) * 6 * ramp(0.35, 0.5, u) * on
+            shimmer = 0.3 * on
+            eyes = u < 0.35 ? .wide : .happy
+            mouth = u < 0.35 ? .gasp : .wide
+        case .munch:
+            // The food goes to the mouth with one arm, then it chews.
+            reach(Self.frontRight, mix(aim.x, 4, ramp(0, 0.2, u)), mix(aim.y, -9, ramp(0, 0.2, u)), 25, ramp(0, 0.06, u) * (1 - ramp(0.75, 0.9, u)))
+            let chew = ramp(0.2, 0.26, u) * (1 - ramp(0.82, 0.92, u))
+            squash = sin(t * 17) * 0.05 * chew
+            eyes = u < 0.2 ? .wide : .happy
+            mouth = u < 0.26 || (sin(t * 17) > 0 && chew > 0.5) ? .wide : .smile
+        case .hide:
+            let inside = ramp(0.12, 0.24, u) * (1 - ramp(0.86, 0.95, u)), peek = ramp(0.5, 0.56, u) * (1 - ramp(0.76, 0.8, u))
+            puff = -0.62 * inside + 0.24 * peek
+            shift.y -= 9 * inside
+            arms(11, 6, 2, inside)
+            roll += sin(t * 22) * 0.05 * ramp(0.3, 0.33, u) * (1 - ramp(0.42, 0.46, u))
+            gaze.x = sin(t * 3.4) * 2 * peek
+            eyes = u < 0.5 ? .closed : u < 0.86 ? .wide : .happy
+        case .jar:
+            // Holds the jar with one arm and unscrews the lid with the other, then takes out the star.
+            let twist = ramp(0.08, 0.14, u) * (1 - ramp(0.5, 0.54, u)), take = ramp(0.54, 0.6, u) * (1 - ramp(0.9, 0.98, u))
+            reach(Self.frontRight, 17, -20, 27, on)
+            let lift = ramp(0.62, 0.74, u)
+            if u < 0.54 { reach(Self.right, 27 + cos(t * 9) * 4, 0, 24 + sin(t * 9) * 4, twist) }
+            else { reach(Self.right, mix(26, 20, lift), mix(-4, 24, lift), 22, take) }
+            roll -= 0.1 * twist + sin(t * 9) * 0.03 * twist
+            yaw += 0.35 * on * (1 - lift)
+            eyes = u < 0.5 ? (sin(t * 4.5) > 0.3 ? .strain : .open) : u < 0.64 ? .wide : .happy
+            mouth = u > 0.5 ? .wide : .smile
         }
     }
 }

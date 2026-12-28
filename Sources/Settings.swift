@@ -1,16 +1,19 @@
 import Carbon.HIToolbox
 import ServiceManagement
 import SwiftUI
+import simd
 
 /// Names of the stored settings.
 enum Key {
     static let scale = "scale", color = "color", speed = "speed", distance = "distance", nap = "nap", menuSize = "menuSize"
     static let sounds = "sounds", fullScreen = "hideInFullScreen", captures = "showInCaptures", hiddenApps = "hiddenApps"
+    static let pattern = "pattern", hat = "hat", customColor = "customColor", soundVolume = "soundVolume", focus = "focusMinutes"
     static let fades = "fadesOverText", corner = "napsInCorner"
     static let shortcutKey = "shortcutKey", shortcutModifiers = "shortcutModifiers", shortcutName = "shortcutName"
 
     static let defaults: [String: Any] = [
         scale: 1.1, color: 0, speed: 1.0, distance: 44.0, nap: 20.0, menuSize: 0.5, sounds: false, fullScreen: true, captures: true,
+        pattern: 0, hat: Hat.none.rawValue, customColor: "#FF7369", soundVolume: 0.6, focus: 25,
         hiddenApps: [String](), fades: true, corner: false,
         shortcutKey: kVK_ANSI_P, shortcutModifiers: controlKey | optionKey | cmdKey, shortcutName: "⌃⌥⌘P",
     ]
@@ -26,7 +29,7 @@ enum Key {
 
 /// Things the octopus reacts to, each with its own switch.
 enum Reaction: String, CaseIterable {
-    case click, ink, twirl, push, dangle, climb, shake, volume, launch, gestures, strolls
+    case click, ink, twirl, push, dangle, climb, shake, volume, launch, typing, battery, petting, gestures, strolls
 
     var key: String { "reaction." + rawValue }
     var title: String {
@@ -40,6 +43,9 @@ enum Reaction: String, CaseIterable {
         case .shake: "Show off or get dizzy when you shake"
         case .volume: "Sing when the volume changes"
         case .launch: "Juggle while an app starts"
+        case .typing: "Type along on a tiny keyboard"
+        case .battery: "Get tired with a low battery"
+        case .petting: "Purr when you pet it"
         case .gestures: "Small gestures now and then"
         case .strolls: "Stroll around the pointer"
         }
@@ -61,7 +67,11 @@ struct SettingsView: View {
 private struct GeneralSettings: View {
     @AppStorage(Key.scale) private var scale = 1.1
     @AppStorage(Key.color) private var color = 0
+    @AppStorage(Key.customColor) private var customColor = ""
+    @AppStorage(Key.pattern) private var pattern = 0
+    @AppStorage(Key.hat) private var hat = ""
     @AppStorage(Key.sounds) private var sounds = false
+    @AppStorage(Key.soundVolume) private var soundVolume = 0.6
     @AppStorage(Key.captures) private var captures = true
     @State private var login = SMAppService.mainApp.status == .enabled
     @State private var problem: String?
@@ -71,11 +81,20 @@ private struct GeneralSettings: View {
             Section("Looks") {
                 Slider(value: $scale, in: 0.5...2.5) { Text("Size") }
                 Picker("Colour", selection: $color) {
-                    ForEach(App.colors.indices, id: \.self) { Text(App.colors[$0].0) }
+                    ForEach(App.colorNames.indices, id: \.self) { Text(App.colorNames[$0]) }
                 }
+                if color == App.customColor {
+                    ColorPicker("Your colour", selection: Binding { Color(nsColor: NSColor(hex: customColor)) } set: { customColor = NSColor($0).hex }, supportsOpacity: false)
+                }
+                Picker("Pattern", selection: $pattern) { ForEach(Pattern.allCases, id: \.rawValue) { Text($0.title) } }
+                Picker("Hat", selection: $hat) { ForEach(Hat.allCases, id: \.rawValue) { Text($0.title) } }
             }
             Section {
-                Toggle("Sounds", isOn: $sounds)
+                Toggle(isOn: $sounds) {
+                    Text("Sounds")
+                    Text("Silent while an app uses the microphone, for example in calls")
+                }
+                if sounds { Slider(value: $soundVolume, in: 0.05...1) { Text("Volume") } }
                 Toggle("Start at login", isOn: Binding { login } set: { setLogin($0) })
                 Toggle("Show in screenshots, recordings and video calls", isOn: $captures)
                 ShortcutRow()
@@ -97,6 +116,24 @@ private struct GeneralSettings: View {
         // Turned off in System Settings before, so only the user can allow it again.
         if on && item.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
         login = item.status == .enabled
+    }
+}
+
+extension NSColor {
+    /// From a string such as "#FF7369".
+    convenience init(hex: String) {
+        let value = Int(hex.dropFirst(), radix: 16) ?? 0xFF7369
+        self.init(srgbRed: CGFloat(value >> 16 & 255) / 255, green: CGFloat(value >> 8 & 255) / 255, blue: CGFloat(value & 255) / 255, alpha: 1)
+    }
+
+    var rgb: V3 {
+        guard let color = usingColorSpace(.sRGB) else { return V3(1, 0.45, 0.42) }
+        return V3(Float(color.redComponent), Float(color.greenComponent), Float(color.blueComponent))
+    }
+
+    var hex: String {
+        let c = simd_clamp(rgb, V3.zero, V3(repeating: 1)) * 255
+        return String(format: "#%02X%02X%02X", Int(c.x.rounded()), Int(c.y.rounded()), Int(c.z.rounded()))
     }
 }
 
@@ -138,6 +175,7 @@ private struct BehaviourSettings: View {
     @AppStorage(Key.menuSize) private var menuSize = 0.5
     @AppStorage(Key.fades) private var fades = true
     @AppStorage(Key.corner) private var corner = false
+    @AppStorage(Key.focus) private var focus = 25
 
     var body: some View {
         Form {
@@ -157,6 +195,7 @@ private struct BehaviourSettings: View {
                 }
                 Toggle("Nap in a corner of the screen", isOn: $corner)
             }
+            Section { Stepper("Focus timer: \(focus) minutes", value: $focus, in: 5...120, step: 5) }
             Section("Reactions") {
                 ForEach(Reaction.allCases, id: \.self) { ReactionToggle(reaction: $0) }
             }

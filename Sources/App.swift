@@ -7,6 +7,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ("Coral", V3(1, 0.45, 0.42)), ("Lagoon", V3(0.16, 0.72, 0.72)), ("Grape", V3(0.62, 0.45, 0.93)),
         ("Mango", V3(1, 0.65, 0.2)), ("Deep Sea", V3(0.27, 0.42, 0.82)),
     ]
+    /// The presets, then three that depend on the Mac or the user.
+    static let colorNames = colors.map(\.0) + ["Accent Colour", "Camouflage", "Your Colour"]
+    static let accentColor = colors.count, camouflage = colors.count + 1, customColor = colors.count + 2
 
     private let settings = UserDefaults.standard
     private let sounds = Sounds()
@@ -14,6 +17,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var pet: Pet!
     private var octopus: Octopus { pet.octopus }
     private var volume: Volume!
+    private var power: Power!
+    private var charger: Bool?
+    private let backdrop = Backdrop()
+    private var focusEnd: Date?, breakEnd: Date?
+    private var keys: UInt32 = 0
     private var link: CADisplayLink!
     private var lastFrame = 0.0
     private var press: (point: NSPoint, pasteboard: Int, onText: Bool)?
@@ -44,6 +52,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self, !isHidden else { return }
             octopus.volumeChanged(to: level, muted: muted)
         }
+        power = Power { [weak self] level, isOnPower in
+            guard let self else { return }
+            octopus.isTired = !isOnPower && level <= 20 && !octopus.ignored.contains(.battery)
+            if charger == false && isOnPower && !isHidden { octopus.charged() }
+            charger = isOnPower
+        }
         let workspace = NSWorkspace.shared.notificationCenter
         workspace.addObserver(self, selector: #selector(appWillLaunch), name: NSWorkspace.willLaunchApplicationNotification, object: nil)
         workspace.addObserver(self, selector: #selector(appDidLaunch), name: NSWorkspace.didLaunchApplicationNotification, object: nil)
@@ -53,19 +67,20 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         workspace.addObserver(self, selector: #selector(displaySlept), name: NSWorkspace.screensDidSleepNotification, object: nil)
         workspace.addObserver(self, selector: #selector(displayWoke), name: NSWorkspace.screensDidWakeNotification, object: nil)
         // Not every game or slide show gets its own Space, and the pointer may change displays.
-        Timer.scheduledTimer(timeInterval: 1, target: self, selector: #selector(checkSurroundings), userInfo: nil, repeats: true).tolerance = 0.3
+        Timer.scheduledTimer(timeInterval: 1, target: self, selector: #selector(tick), userInfo: nil, repeats: true).tolerance = 0.3
         let others = DistributedNotificationCenter.default()
         for (name, action) in [("com.apple.HIToolbox.beginMenuTrackingNotification", #selector(menuOpened)),
                                ("com.apple.HIToolbox.endMenuTrackingNotification", #selector(menuClosed)),
                                ("com.apple.screenIsLocked", #selector(screenLocked)), ("com.apple.screenIsUnlocked", #selector(screenUnlocked))] {
             others.addObserver(self, selector: action, name: .init(name), object: nil, suspensionBehavior: .deliverImmediately)
         }
-        octopus.onClip = { [weak self] in self?.playSound(for: $0) }
+        octopus.onSound = { [weak self] sound in
+            guard let self, settings.bool(forKey: Key.sounds), !Volume.isMicrophoneInUse else { return }
+            sounds.play(sound)
+        }
 
         link = pet.view.displayLink(target: self, selector: #selector(frame))
         link.add(to: .main, forMode: .common)
-        status.button?.title = "🐙"
-        status.button?.setAccessibilityLabel("Pulpo")
         checkMotion()
         apply()
         NotificationCenter.default.addObserver(self, selector: #selector(settingsChanged), name: UserDefaults.didChangeNotification, object: nil)
@@ -75,6 +90,34 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: What happens around it
 
     @objc private func checkMotion() { octopus.isCalm = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+
+    @objc private func tick() {
+        if let end = focusEnd, end <= Date() {
+            (focusEnd, breakEnd) = (nil, Date() + 60)
+            octopus.isFocused = false
+            octopus.play(.cheer)
+        }
+        if let end = breakEnd, end <= Date() { breakEnd = nil }
+        showStatus()
+        if settings.integer(forKey: Key.color) == Self.camouflage { applyColor() }
+        applyHat()   // the day may have changed
+        checkSurroundings()
+    }
+
+    private func showStatus() {
+        let minutes = focusEnd.map { Int(($0.timeIntervalSinceNow / 60).rounded(.up)) }
+        let title = minutes.map { "🐙 \($0) min" } ?? (breakEnd != nil ? "🐙 Time for a break!" : "🐙")
+        guard status.button?.title != title else { return }
+        status.button?.title = title
+        status.button?.setAccessibilityLabel(title.replacingOccurrences(of: "🐙", with: "Pulpo"))
+    }
+
+    private func toggleFocus() {
+        focusEnd = focusEnd == nil ? Date() + Double(settings.integer(forKey: Key.focus)) * 60 : nil
+        breakEnd = nil
+        octopus.isFocused = focusEnd != nil
+        showStatus()
+    }
 
     /// Hides in full screen and in apps the user chose.
     @objc private func checkSurroundings() {
@@ -120,17 +163,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func isPointerOnText() -> Bool {
         NSCursor.currentSystem?.image.tiffRepresentation == NSCursor.iBeam.image.tiffRepresentation
-    }
-
-    private func playSound(for clip: Clip) {
-        guard settings.bool(forKey: Key.sounds) else { return }
-        switch clip {
-        case .tap: Sounds.play(sounds.pop)
-        case .ink: Sounds.play(sounds.ink)
-        case .twirl, .cheer, .shimmer, .proud: Sounds.play(sounds.twirl)
-        case .dizzy: Sounds.play(sounds.dizzy)
-        default: break
-        }
     }
 
     @objc private func appWillLaunch() {
@@ -186,6 +218,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             textCheck = (link.timestamp, mouse)
             octopus.isOnText = settings.bool(forKey: Key.fades) && isPointerOnText()
         }
+        // Only how many keys were pressed, never which. That needs no permission.
+        let pressed = CGEventSource.counterForEventType(.combinedSessionState, eventType: .keyDown)
+        if pressed != keys && keys != 0 { octopus.type(Int(pressed &- keys)) }
+        keys = pressed
         octopus.step(Float(link.timestamp - lastFrame), pointer: V2(Float(mouse.x), Float(mouse.y)), drag: currentDrag(mouse))
         lastFrame = link.timestamp
         pet.draw()
@@ -208,7 +244,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func apply() {
         pet.resize(Float(min(max(settings.double(forKey: Key.scale), 0.5), 2.5)))
-        octopus.tint = Self.colors[min(max(settings.integer(forKey: Key.color), 0), Self.colors.count - 1)].1
+        applyColor()
+        octopus.pattern = Pattern(rawValue: settings.integer(forKey: Key.pattern)) ?? .plain
+        applyHat()
+        sounds.volume = settings.float(forKey: Key.soundVolume)
         octopus.pace = Float(settings.double(forKey: Key.speed))
         octopus.seat = Float(settings.double(forKey: Key.distance))
         octopus.sleepDelay = settings.double(forKey: Key.nap)
@@ -216,12 +255,27 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         octopus.napsInCorner = settings.bool(forKey: Key.corner)
         octopus.ignored = Set(Reaction.allCases.filter { settings.object(forKey: $0.key) as? Bool == false })
         shortcut.use(key: settings.integer(forKey: Key.shortcutKey), modifiers: settings.integer(forKey: Key.shortcutModifiers))
+        showStatus()
         showOrHide()
         checkSurroundings()
         status.button?.appearsDisabled = paused
         if status.menu == nil {
             status.menu = NSMenu()
             status.menu!.delegate = self
+        }
+    }
+
+    private func applyHat() { octopus.hat = (Hat(rawValue: settings.string(forKey: Key.hat) ?? "") ?? .none).on(Date()) }
+
+    private func applyColor() {
+        let index = settings.integer(forKey: Key.color)
+        switch index {
+        case Self.accentColor: octopus.tint = NSColor.controlAccentColor.rgb
+        case Self.camouflage:
+            let here = octopus.position * octopus.size, point = NSPoint(x: CGFloat(here.x), y: CGFloat(here.y))
+            if let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) ?? NSScreen.main { octopus.tint = backdrop.color(at: point, on: screen) }
+        case Self.customColor: octopus.tint = NSColor(hex: settings.string(forKey: Key.customColor) ?? "").rgb
+        default: octopus.tint = Self.colors[Self.colors.indices.contains(index) ? index : 0].1
         }
     }
 
@@ -252,9 +306,18 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 settings.set(isOn ? apps.filter { $0 != id } : apps + [id], forKey: Key.hiddenApps)
             }
         }
+        add(focusEnd == nil ? "Focus for \(settings.integer(forKey: Key.focus)) Minutes" : "Stop Focusing", to: menu) { [self] in toggleFocus() }
         menu.addItem(.separator())
+        let toys = submenu("Play")
+        for (title, play) in [("Drop a Shrimp", { $0.feed() }), ("Hide in a Shell", { $0.toy(.hide) }), ("Open a Jar", { $0.toy(.jar) })] as [(String, (Octopus) -> Void)] {
+            add(title, to: toys) { [self] in play(octopus) }
+        }
         let colors = submenu("Colour"), color = settings.integer(forKey: Key.color)
-        for (i, choice) in Self.colors.enumerated() { add(choice.0, to: colors, on: i == color) { [self] in settings.set(i, forKey: Key.color) } }
+        for (i, name) in Self.colorNames.enumerated() { add(name, to: colors, on: i == color) { [self] in settings.set(i, forKey: Key.color) } }
+        let patterns = submenu("Pattern"), pattern = settings.integer(forKey: Key.pattern)
+        for choice in Pattern.allCases { add(choice.title, to: patterns, on: choice.rawValue == pattern) { [self] in settings.set(choice.rawValue, forKey: Key.pattern) } }
+        let hats = submenu("Hat"), hat = settings.string(forKey: Key.hat)
+        for choice in Hat.allCases { add(choice.title, to: hats, on: choice.rawValue == hat) { [self] in settings.set(choice.rawValue, forKey: Key.hat) } }
         let sizes = submenu("Size"), scale = settings.double(forKey: Key.scale)
         for (name, value) in Self.sizes { add(name, to: sizes, on: abs(value - scale) < 0.01) { [self] in settings.set(value, forKey: Key.scale) } }
         let hasSounds = settings.bool(forKey: Key.sounds)

@@ -8,7 +8,7 @@ final class Renderer {
     struct Look {
         var tint = V4(1, 1, 1, 1)
         var view = V4(0, 0, 1, 0)   // centre x, centre y, 1 / half the visible width, time
-        var effect = V4.zero        // x: strength of the colour waves
+        var effect = V4.zero        // x: strength of the colour waves, y: skin pattern
     }
 
     private static let shader = """
@@ -16,7 +16,7 @@ final class Renderer {
         using namespace metal;
         struct V { float4 position; float4 normal; float4 color; };
         struct U { float4 tint; float4 view; float4 effect; };
-        struct Out { float4 position [[position]]; float3 normal; float3 world; float4 color; float skin; };
+        struct Out { float4 position [[position]]; float3 normal; float3 world; float4 color; float skin; float along; };
 
         vertex Out vertexMain(uint id [[vertex_id]], const device V* vertices [[buffer(0)]], constant U& u [[buffer(1)]]) {
             V v = vertices[id];
@@ -26,24 +26,57 @@ final class Renderer {
             o.world = v.position.xyz;
             o.color = v.color;
             o.skin = v.position.w;
+            o.along = v.normal.w;
             return o;
+        }
+
+        float random(float2 p) { return fract(sin(dot(p, float2(127.1, 311.7))) * 43758.5); }
+
+        // Distance to a random dot nearby, in cells. x: distance, y: a random number of that dot.
+        float2 dots(float2 p) {
+            float2 best = float2(9, 0);
+            for (int i = -1; i <= 1; i++) for (int j = -1; j <= 1; j++) {
+                float2 cell = floor(p) + float2(i, j);
+                float2 at = cell + 0.25 + 0.5 * float2(random(cell), random(cell + 7));
+                float d = distance(p, at);
+                if (d < best.x) best = float2(d, random(cell + 3));
+            }
+            return best;
         }
 
         fragment float4 fragmentMain(Out in [[stage_in]], constant U& u [[buffer(1)]]) {
             float3 rgb = in.color.rgb;
             if (in.skin > 0.5) {
                 float3 n = normalize(in.normal);
-                rgb *= u.tint.rgb;
+                float3 glow = 0;
+                if (in.skin < 2.5) {
+                    rgb *= u.tint.rgb;
+                    float around = in.skin - 1;
+                    int pattern = int(u.effect.y);
+                    if (pattern == 1) rgb *= mix(1.0, 0.66, smoothstep(0.2, 0.27, abs(fract(around * 6) - 0.5)));
+                    if (pattern == 2) rgb *= mix(1.0, 0.66, smoothstep(0.2, 0.27, abs(fract(in.along * 6) - 0.5)));
+                    if (pattern == 3) {
+                        float2 dot = dots(in.along > 1 ? float2(in.along * 7, around * 4) : float2(in.along * 9, around * 10));
+                        rgb = mix(rgb, rgb * 0.45 + 0.55, 1 - smoothstep(0.16, 0.24, dot.x + dot.y * 0.08));
+                    }
+                    if (pattern == 4) {
+                        float2 dot = dots(in.along > 1 ? float2(in.along * 5, around * 2) : float2(in.along * 6, around * 7));
+                        float ring = smoothstep(0.1, 0.05, abs(dot.x - 0.24));
+                        rgb = mix(rgb, float3(0.02, 0.05, 0.2), smoothstep(0.42, 0.3, dot.x) * 0.6);
+                        glow = ring * float3(0.15, 0.6, 1) * (0.75 + 0.45 * sin(u.view.w * 2.2 + dot.y * 6));
+                    }
+                }
                 // Colour waves, like an octopus showing off.
+                float waves = in.skin < 2.5 ? u.effect.x * 0.75 : 0;
                 float wave = in.world.y * 0.022 + sin(in.world.x * 0.07 + u.view.w * 2) * 0.12 - u.view.w * 0.55;
                 float3 rainbow = 0.7 + 0.3 * cos(6.2832 * (wave + float3(0, 0.33, 0.67)));
-                rgb = mix(rgb, rainbow, u.effect.x * 0.75);
+                rgb = mix(rgb, rainbow, waves);
                 // Paler underside, soft light from the upper left, thin bright edge.
                 rgb *= mix(0.95, 1.16, saturate(0.35 - n.y * 0.65));
                 float light = smoothstep(0.1, 0.95, dot(n, normalize(float3(-0.45, 0.6, 0.65))) * 0.5 + 0.5);
                 rgb *= mix(float3(0.62, 0.5, 0.68), float3(1.06), light);
                 rgb += pow(saturate(dot(n, normalize(float3(-0.3, 0.42, 0.85)))), 40) * 0.22;
-                rgb += pow(1 - saturate(n.z), 3) * float3(0.2, 0.14, 0.19);
+                rgb += pow(1 - saturate(n.z), 3) * float3(0.2, 0.14, 0.19) + glow;
             }
             return float4(saturate(rgb) * in.color.a, in.color.a);
         }

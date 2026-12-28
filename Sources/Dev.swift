@@ -39,6 +39,11 @@ enum Dev {
             Demo(name: "Strolls around", seconds: 4) { o, _, frame in if frame == 5 || frame == 55 { o.stroll() }; return .zero },
             clip("Wave", .wave), clip("Look around", .look), clip("Scratch", .scratch), clip("Play rock", .rock),
             Demo(name: "Nap", seconds: 4, half: 100, warmUp: 28), clip("Wake up", .wake),
+            Demo(name: "Types along", seconds: 4) { o, t, frame in if t < 2.8 && frame % 3 == 0 { o.type(1) }; return .zero },
+            clip("Purr (petting)", .purr), clip("Charged (power cable)", .spark),
+            Demo(name: "Hunts a shrimp", seconds: 4, half: 130) { o, _, frame in if frame == 5 { o.feed() }; return .zero },
+            Demo(name: "Hides in a shell", seconds: 5) { o, _, frame in if frame == 5 { o.toy(.hide) }; return .zero },
+            Demo(name: "Opens a jar", seconds: 5) { o, _, frame in if frame == 5 { o.toy(.jar) }; return .zero },
         ]
     }()
 
@@ -306,6 +311,66 @@ enum Dev {
         pointer.x += 200
         waitTuned(3)
         check(!tuned.isAsleep && simd_distance(tuned.position, pointer) < 130, "it comes back from the corner")
+
+        // Typing, petting, snacks, a tired day.
+        let fed = Octopus()
+        fed.ignored = [.gestures, .strolls]
+        fed.bounds = (V2(0, 0), V2(1400, 900))
+        pointer = V2(700, 500)
+        var heard: [Sound] = []
+        fed.onSound = { heard.append($0) }
+        func waitFed(_ seconds: Double, _ each: (Int) -> Void = { _ in }) {
+            for i in 0..<Int(seconds * 60) { each(i); fed.step(1 / 60, pointer: pointer, drag: .none); checkInside(fed, "Playing") }
+        }
+        waitFed(2)
+        let quiet = fed.solid.vertices.count
+        waitFed(25) { if $0 % 10 == 0 { fed.type(1) } }
+        check(fed.solid.vertices.count > quiet && !fed.isAsleep && heard.contains(.type), "it types along and does not nap meanwhile")
+        waitFed(3)
+        check(fed.solid.vertices.count == quiet, "it puts the keyboard away")
+
+        let head = fed.position
+        waitFed(1.6) { pointer = head + V2(sin(Float($0) * 0.13) * 18, 6) }
+        check(heard.contains(.purr) && simd_distance(fed.position, head) < 1, "it purrs and stays when you pet it")
+        waitFed(3)
+        check(simd_distance(fed.position, pointer) > 30, "it steps aside when the pointer stops on it")
+
+        for corner in [V2(700, 500), V2(20, 20), V2(1380, 20)] {
+            pointer = corner
+            waitFed(4)
+            heard = []
+            fed.feed()
+            waitFed(6)
+            check(heard.contains(.munch) && !fed.isMoving, "it catches the shrimp near \(corner)")
+        }
+        pointer = V2(700, 500)
+        waitFed(4)
+        fed.toy(.jar)
+        pointer = V2(1100, 500)
+        waitFed(3)
+        check(fed.clip == .jar && !fed.isMoving, "it finishes with the jar before it follows")
+        waitFed(5)
+        check(simd_distance(fed.position, pointer) < 95, "then it follows")
+        fed.ignored = Set(Reaction.allCases)
+        heard = []
+        fed.charged(); fed.type(3); waitFed(1)
+        check(heard.isEmpty, "it ignores the charger and typing when you turn that off")
+        fed.ignored = []
+        fed.isFocused = true
+        fed.sleepDelay = .infinity
+        waitFed(1)
+        heard = []
+        waitFed(40) { _ in check(fed.clip == nil && !fed.isMoving, "it keeps still while you focus") }
+
+        for sound in Sound.allCases {
+            let (seconds, wave) = Sounds.wave(sound), loudest = (0..<Int(seconds * 8000)).map { abs(wave(Double($0) / 8000)) }.max()!
+            check((0.1...1.6).contains(loudest), "\(sound) is \(loudest) loud")
+        }
+        func day(_ month: Int, _ day: Int) -> Hat { Hat.holidays.on(DateComponents(calendar: .current, year: 2026, month: month, day: day, hour: 12).date!) }
+        check([day(12, 24), day(12, 28), day(12, 31), day(1, 1), day(10, 31), day(7, 1)] == [.santa, .none, .party, .party, .witch, .none], "it wears the right hat on holidays")
+        check(Hat.allCases.allSatisfy { $0.mesh != nil || $0 == .none || $0 == .holidays }, "every hat can be drawn")
+        check(NSColor(hex: "#12AB9F").hex == "#12AB9F" && NSColor(hex: "nonsense").hex == "#FF7369", "colours survive being stored")
+        check(!Backdrop.isReadable("/Users/me/Documents/a.png") && Backdrop.isReadable("/System/Library/Desktop Pictures/a.heic"), "it never reads private pictures")
 
         // Window lists as measured on a MacBook with a notch, in AppKit coordinates.
         let screen = CGRect(x: 0, y: 0, width: 1728, height: 1117), zoomed = CGRect(x: 0, y: 0, width: 1728, height: 1084)

@@ -43,6 +43,9 @@ final class Octopus {
     var sleepDelay = 20.0
     var napsInCorner = false
     var ignored: Set<Reaction> = []
+    var pattern = Pattern.plain, hat = Hat.none
+    var isFocused = false                  // no gestures or strolls while you concentrate
+    var isTired = false                    // the battery is low
 
     private(set) var size: Float = 1 {     // smaller while a menu is open
         didSet {
@@ -61,7 +64,7 @@ final class Octopus {
     var opacity: Float { presence * fade }
     private var presence: Float = 1, fade: Float = 1
     var isBusy = false                     // keeps juggling while an app starts
-    var onClip: ((Clip) -> Void)?
+    var onSound: ((Sound) -> Void)?
     private(set) var solid = Mesh(), clear = Mesh()
     private(set) var look = Renderer.Look()
     private(set) var position = V2.zero    // on the desktop
@@ -86,18 +89,21 @@ final class Octopus {
     private var lastDrag = Drag.none
 
     // What it is doing
-    private var clipStart = 0.0, lastActive = 0.0, arrived = 0.0, nextFidget = 4.0, nextEmit = 0.0, nextBubble = 0.0
+    private var clipStart = 0.0, lastActive = 0.0, lastPointed = 0.0, arrived = 0.0, nextFidget = 4.0, nextEmit = 0.0, nextBubble = 0.0
     private var clickPoint = V2.zero, slapArm = Pose.left
     private var shake = ShakeDetector()
     private var clicks: [Double] = []
+    private var strokes: [Double] = [], stroke = V2.zero   // petting: turns of a slow pointer on its head
+    private var snack: V2?, snackAge: Float = 0            // a shrimp on the desktop, in points
+    private var lastKey = -10.0, typing: Float = 0, strikes = [Float](repeating: 0, count: 4), keyArm = 0
     private var loudness: Float = 0.5
 
     // Animation state
     private var squash: Float = 0, squashSpeed: Float = 0
     private var towing: Float = 0, pushing: Float = 0, sleepiness: Float = 0, settled: Float = 0
-    private var climb: Float = 0, climbPhase: Float = 0, kelpTravel: Float = 0
+    private var climb: Float = 0, climbPhase: Float = 0, kelpTravel: Float = 0, heardClimb: Float = 0
     private var gait: Float = 0
-    private var shown = Pose()
+    private var shown = Pose(), shownTint: V3?
     private var arms = [[V3]](repeating: [], count: Pose.armCount)
     private var feet = [Foot](repeating: Foot(), count: Pose.armCount)
     private var particles: [Particle] = []
@@ -106,7 +112,7 @@ final class Octopus {
     private struct Foot { var at = V2.zero, from = V2.zero; var step: Float = 1 }
 
     private struct Particle {
-        enum Shape { case ring, ball, star, note }
+        enum Shape { case ring, ball, star, note, heart, bolt }
         var shape: Shape, color: V4, position: V3, velocity: V2
         var life: Float, from: Float, to: Float
         var age: Float = 0
@@ -203,7 +209,7 @@ final class Octopus {
         wake()
         guard !ignored.contains(.ink) else { return }
         clickPoint = pointer
-        if menuSpot == nil { play(.ink) } else if !isCalm { inkWaits = true; onClip?(.ink) }
+        if menuSpot == nil { play(.ink) } else if !isCalm { inkWaits = true; onSound?(.ink) }
     }
     func twirl() { wake(); if !ignored.contains(.twirl) { play(.twirl) } }
 
@@ -225,6 +231,41 @@ final class Octopus {
         if clip == .sing && next == .sing { clipStart = max(clipStart, time - 0.3) } else { play(next) }
     }
 
+    /// `keys` were pressed since the last call. It never learns which ones.
+    func type(_ keys: Int) {
+        guard keys > 0, !isCalm, !isMoving, menuSpot == nil, home == nil, !ignored.contains(.typing) else { return }
+        lastActive = time
+        nextFidget = time + 3.5
+        isAsleep = false
+        lastKey = time
+        for _ in 0..<min(keys, 3) {
+            keyArm = (keyArm + [1, 2, 3].randomElement()!) % 4
+            strikes[keyArm] = 1
+        }
+        onSound?(.type)
+    }
+
+    func charged() { guard !ignored.contains(.battery) else { return }; wake(); play(.spark) }
+
+    /// Drops a shrimp nearby, which it hunts.
+    func feed() {
+        guard isPlaced else { return }
+        wake()
+        let room = bounds ?? (V2(repeating: -.infinity), V2(repeating: .infinity)), here = position * size
+        let away: Float = here.x + 100 * size > room.high.x - 20 || side > 0 && here.x - 100 * size > room.low.x + 20 ? -1 : 1
+        snack = V2(here.x + away * 96 * size, max(here.y - 14 * size, room.low.y + 20))
+        snackAge = 0
+        isStrolling = false
+    }
+
+    /// Stops to play with something.
+    func toy(_ clip: Clip) {
+        wake()
+        isMoving = false
+        velocity = .zero
+        play(clip)
+    }
+
     /// Walks around the pointer and sits down on the other side.
     func stroll() { guard !isCalm else { return }; side = -side; isStrolling = true; isMoving = true }
 
@@ -233,10 +274,10 @@ final class Octopus {
         clip = next
         clipStart = time
         nextEmit = time + (next == .tap ? 0.13 : 0.15)
-        onClip?(next)
+        if let sound = next.sound { onSound?(sound) }
     }
 
-    private func wake() { home = nil; lastActive = time; nextFidget = time + 3.5; isAsleep = false }
+    private func wake() { home = nil; lastActive = time; lastPointed = time; nextFidget = time + 3.5; isAsleep = false }
 
     // MARK: Simulation
 
@@ -266,7 +307,8 @@ final class Octopus {
             drag = .none
         } else { selectedFrom = nil }
 
-        if clip != .dizzy, !ignored.contains(.shake), let strength = shake.add(dx: pointerMoved.x * size, at: time) {
+        feelStrokes(pointerMoved)
+        if clip != .dizzy, clip != .purr, strokes.count < 2, !ignored.contains(.shake), let strength = shake.add(dx: pointerMoved.x * size, at: time) {
             wake()
             play(strength == .hard ? .dizzy : .shimmer)
         }
@@ -292,12 +334,43 @@ final class Octopus {
         sleepiness = mix(sleepiness, isAsleep ? 1 : 0, ease(3))
         settled = mix(settled, !isMoving && time - arrived > 1.2 ? 1 : 0, ease(isMoving ? 12 : 2.5))
         climb *= exp(-dt * 2.2)
-        fade = mix(fade, isOnText && !isMoving && time - lastActive > 1.5 ? 0.4 : 1, ease(4))
+        fade = mix(fade, isOnText && !isMoving && time - lastPointed > 1.5 ? 0.4 : 1, ease(4))
+        typing = mix(typing, time - lastKey < 1.3 && !isMoving && clip == nil && menuSpot == nil ? 1 : 0, ease(9))
+        for i in strikes.indices { strikes[i] *= exp(-dt * 13) }
+        if snack != nil { snackAge += dt }
+        shownTint = simd_mix(shownTint ?? tint, tint, V3(repeating: ease(4)))
+        makeNoise(dt)
         for _ in 0..<4 {
             squashSpeed += (-squash * 260 - squashSpeed * 13) * dt / 4
             squash = simd_clamp(squash + squashSpeed * dt / 4, -0.3, 0.3)
         }
         build(settle(into: currentPose(dt), dt), moved: isCalm || isPopping ? .zero : position - before, dt)
+    }
+
+    /// Counts how often a slow pointer turns round on its head.
+    private func feelStrokes(_ moved: V2) {
+        strokes.removeAll { time - $0 > 1.8 }
+        guard simd_length(pointer - position) < 32, !isMoving, menuSpot == nil, simd_length(pointerSpeed) < 900, !ignored.contains(.petting) else {
+            stroke = .zero
+            return
+        }
+        if simd_dot(moved, stroke) < 0 {
+            if simd_length(stroke) > 8 { strokes.append(time) }
+            stroke = moved
+        } else { stroke += moved }
+        if strokes.count >= 3 && clip != .purr { strokes = []; play(.purr) }
+    }
+
+    /// Sounds of movements that go on, once per step, breath or pull.
+    private func makeNoise(_ dt: Float) {
+        func passed(_ now: Float, _ before: Float, _ period: Float) -> Bool { (now / period).rounded(.down) != (before / period).rounded(.down) }
+        let step = dt * mix(mix(7, 14, ramp(0, 150, speed)), 17, bound), isStep = passed(gait, gait - step, 2 * .pi)
+        if isStep && pushing > 0.5 && speed > 40 { onSound?(.push) }
+        else if isStep && jet > 0.6 { onSound?(.jet) }
+        else if isStep && bound > 0.5 { onSound?(.hop) }
+        if climb > 0.3 && passed(climbPhase, heardClimb, .pi) { onSound?(.climb) }
+        heardClimb = climbPhase
+        if sleepiness > 0.9 && passed(Float(time), Float(time) - dt, 2 * .pi / 1.4) { onSound?(.snore) }
     }
 
     /// Decides where to go and moves there at its own pace.
@@ -329,7 +402,7 @@ final class Octopus {
                 if pointer.x + seat > bounds.high.x / size - 34 { side = -1 }
             }
             goal = menuSpot.map { menuSeat($0) / size } ?? home.map { $0 / size } ?? pointer + V2(side * seat, -12)
-            eagerness *= pace
+            eagerness *= pace * (isTired ? 0.7 : 1)
             if let start = selectedFrom {
                 // Behind the selection, away from the lines that come next.
                 goal = pointer + V2(pointer.x < start.x ? 44 : -44, pointer.y > start.y + 10 ? -50 : 46)
@@ -342,9 +415,16 @@ final class Octopus {
                 eagerness = 2.4
                 goal.y -= min(abs(goal.x - position.x), 60) * 0.7   // walk around the pointer, not over it
             }
-            if !isMoving && menuSpot == nil {
+            if let snack, menuSpot == nil, clip != .munch {
+                // Stalk the shrimp, then pounce.
+                let at = snack / size
+                goal = at + V2(at.x < position.x ? 24 : -24, 8)
+                eagerness = simd_distance(goal, position) > 34 ? 1.2 : 9
+                isMoving = true
+            }
+            if !isMoving && menuSpot == nil && !(clip.map(Clip.still.contains) ?? false) {
                 // Follow when you leave, and step aside when you point at something underneath it.
-                let isWrong = home != nil ? simd_distance(pointer * size, napPointer) > 60 : selectedFrom == nil ? distance > seat + 48 || distance < 26 : distance < 60
+                let isWrong = home != nil ? simd_distance(pointer * size, napPointer) > 60 : selectedFrom == nil ? distance > seat + 48 || distance < 26 && simd_length(pointerSpeed) < 25 : distance < 60
                 noticing = isWrong ? noticing + dt : 0
                 if noticing > 0.12 {
                     noticing = 0
@@ -368,6 +448,7 @@ final class Octopus {
                     position = goal
                     isMoving = false
                     arrived = time
+                    eat()
                 }
             }
             return
@@ -393,6 +474,7 @@ final class Octopus {
                 arrived = time
                 velocity = .zero
                 squashSpeed = -4
+                eat()
             } else if left > 0.01 {
                 let pace = min(max(left * eagerness, 45), 3000, left / dt)
                 velocity = simd_mix(velocity, gap / left * pace, V2(repeating: 1 - exp(-dt * (drag == .none ? 9 : 18))))
@@ -402,6 +484,13 @@ final class Octopus {
         // Steps and hops come in surges, not at one even speed.
         gait += dt * mix(mix(7, 14, ramp(0, 150, speed)), 17, bound)
         position += velocity * dt * (1 + 0.5 * sin(gait) * bound)
+    }
+
+    private func eat() {
+        guard let snack else { return }
+        clickPoint = snack / size
+        self.snack = nil
+        play(.munch)
     }
 
     /// What it does when nothing happens.
@@ -421,7 +510,8 @@ final class Octopus {
         } else if clip == nil && time > nextFidget && quiet > 2.5 {
             nextFidget = time + .random(in: 4...7)
             // The last thing before a nap is always a yawn.
-            if quiet > sleepDelay - 5 { play(.yawn) }
+            if quiet > sleepDelay - 5 || isTired && Bool.random() { play(.yawn) }
+            else if isFocused { return }
             else if Int.random(in: 0..<4) == 0 { if !ignored.contains(.strolls) { stroll() } }
             else if !ignored.contains(.gestures) { play(Clip.idle.randomElement()!) }
         }
@@ -517,6 +607,20 @@ final class Octopus {
             p.arms(16, 24, 9, grab)
         }
 
+        // Type along on a tiny keyboard.
+        if typing > 0.02 {
+            for (i, (arm, x)) in [(Pose.left, Float(-14)), (Pose.frontLeft, -5), (Pose.frontRight, 5), (Pose.right, 14)].enumerated() {
+                p.reach(arm, x, -17 - 5 * strikes[i], 31, typing)
+            }
+            p.gaze = simd_mix(p.gaze, V2(0, -1.3), V2(repeating: typing))
+            p.pitch += 0.1 * typing
+        }
+        if isTired {
+            p.pale = 0.45
+            p.squash -= 0.05
+            if p.eyes == .open { p.eyes = .sleepy }
+        }
+
         // Settle and nap: sink down and tuck the arms in.
         p.arms(mix(24, 15, sleepiness), mix(12, 8, sleepiness), mix(9, 4, sleepiness), settled)
         p.shift.y -= settled * 3 + sleepiness * 3
@@ -606,15 +710,19 @@ final class Octopus {
             }
             solid.addArm(arms[i], from: 6, to: 1.7)
         }
+        if let mesh = hat.mesh {
+            solid.add(mesh, at: body + facing.act(V3(-4, 17.5, 1) * scale), turn: facing * simd_quatf(angle: 0.2, axis: V3(0, 0, 1)), scale: V3(repeating: 1 + p.puff))
+        }
         addProps(body, t)
+        addToys(body, t)
         updateParticles(moved, dt)
 
-        var color = simd_mix(tint, V3(0.92, 0.95, 0.86), V3(repeating: p.pale * 0.65))
+        var color = simd_mix(shownTint ?? tint, V3(0.92, 0.95, 0.86), V3(repeating: p.pale * 0.65))
         color = simd_mix(color, V3(0.56, 0.54, 0.5), V3(repeating: p.stone * 0.9))
         color *= simd_mix(V3(repeating: 1), V3(0.78, 0.78, 0.92), V3(repeating: sleepiness))
         look.tint = V4(color, 1)
         look.view = V4(0, 0, size / fullSize * pop / Self.reach, t.truncatingRemainder(dividingBy: 1000))
-        look.effect.x = p.shimmer
+        look.effect = V4(p.shimmer, Float(pattern.rawValue), 0, 0)
     }
 
     /// Plants one arm tip on the desktop, and steps ahead once the body has moved past it.
@@ -682,6 +790,54 @@ final class Octopus {
         }
     }
 
+    private func addToys(_ body: V3, _ t: Float) {
+        if typing > 0.02 {
+            let spot = V3(0, -25.5, 24)
+            func key(_ x: Float, _ y: Float, _ wide: Float, _ high: Float, _ z: Float, _ color: V4) {
+                solid.add(.key, at: spot + V3(x, y, z) * typing, scale: V3(wide, high, 1) * typing, tint: color)
+            }
+            key(0, -1.6, 22, 7.5, -1, V4(0.45, 0.47, 0.55, 1))
+            key(0, 0, 22, 7.5, 0, V4(0.86, 0.88, 0.92, 1))
+            for row in 0..<3 {
+                for column in 0..<8 {
+                    let x = Float(column) * 5 - 17.5, arm = column / 2
+                    let isDown = strikes[arm] > 0.35 && (column + row + Int(lastKey * 20)) % 3 == 0
+                    key(x, 4 - Float(row) * 4, 2, 1.5, 1, isDown ? V4(shownTint ?? tint, 1) : V4(1, 1, 1, 1))
+                }
+            }
+        }
+        if let snack {
+            // Falls down, then wriggles.
+            let spot = snack / size - position, fall = 1 - ramp(0, 0.45, snackAge)
+            if simd_length(spot) < 118 {
+                solid.add(Toy.shrimp, at: V3(spot.x, spot.y + fall * 34, 20), turn: simd_quatf(angle: sin(t * 13) * 0.16 + fall * 2, axis: V3(0, 0, 1)), scale: V3(repeating: 1.05))
+            }
+        }
+        guard let clip else { return }
+        let u = min(Float(time - clipStart) / clip.seconds, 1)
+        switch clip {
+        case .munch where u < 0.72:
+            // Three bites.
+            let way = ramp(0, 0.2, u), from = clickPoint - position
+            let left = u < 0.3 ? 1 : u < 0.44 ? 0.72 : u < 0.58 ? 0.48 : 0.26 as Float
+            solid.add(Toy.shrimp, at: simd_mix(V3(from.x, from.y, 28), body + V3(5, -11, 34), V3(repeating: way)), scale: V3(repeating: left))
+        case .hide:
+            let grow = ramp(0, 0.13, u) * (1 - ramp(0.9, 1, u)), knock = sin(t * 22) * 0.05 * ramp(0.3, 0.33, u) * (1 - ramp(0.42, 0.46, u))
+            solid.add(Toy.shell, at: V3(4, 1, 14), turn: simd_quatf(angle: knock, axis: V3(0, 0, 1)), scale: V3(repeating: 1.05 * grow + 0.001))
+        case .jar:
+            let grow = ramp(0, 0.07, u) * (1 - ramp(0.92, 1, u)) + 0.001, base = V3(26, -28, 16)
+            clear.add(Toy.jarGlass, at: base, scale: V3(repeating: grow))
+            let off = ramp(0.5, 0.62, u)
+            if off < 1 {
+                solid.add(Toy.jarLid, at: base + V3(10 * off, 18.5 * grow + 34 * off, 0), turn: simd_quatf(angle: -off * 3, axis: V3(0, 0, 1)) * simd_quatf(angle: t * 9, axis: V3(0, 1, 0)),
+                          scale: V3(repeating: grow * (1 - off * off)))
+            }
+            let out = ramp(0.58, 0.74, u), spot = simd_mix(base + V3(0, 7, 0), V3(20, 30, 28), V3(repeating: out))
+            solid.add(.star, at: spot, turn: simd_quatf(angle: sin(t * 3) * 0.3, axis: V3(0, 0, 1)), scale: V3(repeating: (4 + 2 * out) * grow), tint: Self.gold)
+        default: break
+        }
+    }
+
     // MARK: Particles
 
     private func emitDuring(_ clip: Clip) {
@@ -711,6 +867,13 @@ final class Octopus {
             let colors = [Self.gold, V4(0.5, 0.85, 1, 1), V4(1, 0.55, 0.75, 1)]
             emit(.star, colors.randomElement()!, at: V3(.random(in: -24...24), 18, 30),
                  velocity: V2(.random(in: -30...30), .random(in: 25...60)), life: 0.8, from: 1.5, to: 3.4)
+        case .purr:
+            nextEmit = time + 0.28
+            emit(.heart, V4(1, 0.4, 0.55, 0.95), at: V3(.random(in: -18...18), 20, 30), velocity: V2(.random(in: -10...10), 34), life: 1, from: 1.6, to: 4)
+        case .spark:
+            nextEmit = time + 0.12
+            let a = Float.random(in: 0...2 * .pi)
+            emit(.bolt, Self.gold, at: V3(cos(a) * 26, sin(a) * 22, 30), velocity: V2(cos(a), sin(a)) * 34, life: 0.5, from: 2.5, to: 5)
         case .shimmer:
             nextEmit = time + 0.25
             emit(.star, V4(1, 1, 1, 0.95), at: V3(.random(in: -22...22), .random(in: -8...20), 30), life: 0.6, from: 0.5, to: 2.8)
@@ -734,7 +897,7 @@ final class Octopus {
             let drift = particles[i].velocity * dt - moved
             particles[i].position += V3(drift.x, drift.y, 0)
             let p = particles[i], u = p.age / p.life
-            let mesh = switch p.shape { case .ring: Mesh.ring; case .ball: Self.ball; case .star: Mesh.star; case .note: Mesh.note }
+            let mesh = switch p.shape { case .ring: Mesh.ring; case .ball: Self.ball; case .star: Mesh.star; case .note: Mesh.note; case .heart: Mesh.heart; case .bolt: Mesh.bolt }
             clear.add(mesh, at: p.position, scale: V3(repeating: mix(p.from, p.to, 1 - (1 - u) * (1 - u))),
                       tint: p.color * V4(1, 1, 1, 1 - u * u))
         }
@@ -815,6 +978,7 @@ final class Octopus {
             case .open: put(Self.openEye, x, y, size: V3(1, blink ? 0.12 : 1, 1))
             case .wide: put(Self.openEye, x, y, size: V3(1.14, 1.16, 1))
             case .closed: put(Self.lid, x, y, lift: 0.7)
+            case .sleepy: put(Self.openEye, x, y - 1, size: V3(1, blink ? 0.12 : 0.5, 1))
             case .happy: put(Self.lid, x, y, lift: 0.7, size: V3(1, -1, 1))
             case .wink where side > 0: put(Self.lid, x, y, lift: 0.7, size: V3(1, -1, 1))
             case .wink: put(Self.openEye, x, y)

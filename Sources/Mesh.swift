@@ -10,8 +10,8 @@ func ramp(_ a: Float, _ b: Float, _ x: Float) -> Float { simd_smoothstep(a, b, x
 
 /// Same memory layout as `V` in the shader.
 struct Vertex {
-    var position: V4   // w: 1 = skin (lit and tinted), 0 = flat colour
-    var normal: V4
+    var position: V4   // w: 0 = flat colour, 1...2 = skin (lit, tinted, patterned), 3...4 = lit only; the fraction runs around the tube
+    var normal: V4     // w: 0...1 along the tube, 1...2 along an arm
     var color: V4
 }
 
@@ -25,7 +25,7 @@ struct Mesh {
         indices.removeAll(keepingCapacity: true)
     }
 
-    mutating func addTube(_ points: [V3], _ radii: [Float], sides: Int, color: V4 = V4(repeating: 1), skin: Bool = false) {
+    mutating func addTube(_ points: [V3], _ radii: [Float], sides: Int, color: V4 = V4(repeating: 1), skin: Bool = false, lit: Bool = false) {
         let start = UInt32(vertices.count), last = points.count - 1
         var side = V3.zero
         for k in 0...last {
@@ -41,8 +41,8 @@ struct Mesh {
             for j in 0...sides {
                 let angle = Float(j) / Float(sides) * 2 * .pi
                 let radial = side * cos(angle) + up * sin(angle)
-                vertices.append(Vertex(position: V4(points[k] + radial * radii[k], skin ? 1 : 0),
-                                       normal: V4(simd_normalize(radial - tangent * slope), 0), color: color))
+                vertices.append(Vertex(position: V4(points[k] + radial * radii[k], skin || lit ? (skin ? 1 : 3) + 0.999 * Float(j) / Float(sides) : 0),
+                                       normal: V4(simd_normalize(radial - tangent * slope), Float(k) / Float(last)), color: color))
             }
         }
         let row = UInt32(sides + 1)
@@ -64,7 +64,9 @@ struct Mesh {
             p.append(end + direction * r1 * u)
             r.append(r1 * (1 - u * u).squareRoot())
         }
+        let start = vertices.count
         addTube(p, r, sides: 12, skin: true)
+        for i in start..<vertices.count { vertices[i].normal.w += 1 }   // tells the shader it is an arm
     }
 
     /// Adds a transformed copy of another mesh. `tint` multiplies its colours.
@@ -75,7 +77,7 @@ struct Mesh {
         for v in other.vertices {
             let p = V3(v.position.x, v.position.y, v.position.z), n = V3(v.normal.x, v.normal.y, v.normal.z)
             vertices.append(Vertex(position: V4(offset + m * (p * scale), v.position.w),
-                                   normal: V4(simd_normalize(m * (n / scale)), 0), color: v.color * tint))
+                                   normal: V4(simd_normalize(m * (n / scale)), v.normal.w), color: v.color * tint))
         }
         for i in other.indices { indices.append(start + i) }
     }
@@ -87,14 +89,34 @@ struct Mesh {
     }
 
     /// Unit ball, a tube whose radius follows a half circle.
-    static func ball(sides: Int = 16, skin: Bool = false) -> Mesh {
+    static func ball(sides: Int = 16, skin: Bool = false, lit: Bool = false) -> Mesh {
         var mesh = Mesh()
         let angles = (0...sides / 2).map { Float($0) / Float(sides / 2) * .pi }
-        mesh.addTube(angles.map { V3(0, -cos($0), 0) }, angles.map { sin($0) }, sides: sides, skin: skin)
+        mesh.addTube(angles.map { V3(0, -cos($0), 0) }, angles.map { sin($0) }, sides: sides, skin: skin, lit: lit)
         return mesh
     }
 
     static let ring = tube((0...28).map { let a = Float($0) / 28 * 2 * .pi; return V3(cos(a), sin(a), 0) }, 0.12, V4(repeating: 1))
+
+    /// A flat shape seen from the front, as a fan around its middle.
+    static func plate(_ outline: [V2]) -> Mesh {
+        var mesh = Mesh()
+        mesh.vertices = ([V2.zero] + outline).map { Vertex(position: V4($0.x, $0.y, 0, 0), normal: V4(0, 0, 1, 0), color: V4(repeating: 1)) }
+        let count = UInt32(outline.count)
+        for k in 0..<count { mesh.indices += [0, k + 1, (k + 1) % count + 1] }
+        return mesh
+    }
+
+    /// A rectangle from -1 to 1 with round corners.
+    static let key = plate((0..<24).map {
+        let a = Float($0) / 24 * 2 * .pi, c = cos(a), s = sin(a)
+        return V2(copysign(pow(abs(c), 0.4), c), copysign(pow(abs(s), 0.4), s))
+    })
+    static let heart = plate((0..<28).map {
+        let a = Float($0) / 28 * 2 * .pi, s = sin(a)
+        return V2(s * s * s, (13 * cos(a) - 5 * cos(2 * a) - 2 * cos(3 * a) - cos(4 * a)) / 16)
+    })
+    static let bolt = plate([V2(0.35, 1), V2(-0.6, -0.12), V2(-0.08, -0.12), V2(-0.35, -1), V2(0.6, 0.18), V2(0.08, 0.18)])
 
     static let star: Mesh = {
         var mesh = Mesh()

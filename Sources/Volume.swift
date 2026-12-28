@@ -29,6 +29,12 @@ final class Volume {
         last = current()
     }
 
+    /// True while any app listens to the microphone, most likely a call. This only asks whether, not what.
+    static var isMicrophoneInUse: Bool {
+        let input: AudioDeviceID = read(AudioObjectID(kAudioObjectSystemObject), address(kAudioHardwarePropertyDefaultInputDevice, kAudioObjectPropertyScopeGlobal)) ?? 0
+        return input != 0 && (read(input, address(kAudioDevicePropertyDeviceIsRunningSomewhere, kAudioObjectPropertyScopeGlobal)) ?? UInt32(0)) != 0
+    }
+
     private func current() -> (Float, Bool) {
         (Self.read(device, Self.watched[0]) ?? 0.5, (Self.read(device, Self.watched[1]) ?? UInt32(0)) != 0)
     }
