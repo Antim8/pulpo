@@ -23,9 +23,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var paused = false, isFullScreen = false, isLocked = false, isDisplayAsleep = false
     private var isHidden: Bool { paused || isFullScreen || isLocked || isDisplayAsleep }
     private var loginItem: NSMenuItem!
+    private var display: NSRect?
+    private lazy var shortcut = Shortcut { [weak self] in self?.togglePause() }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        settings.register(defaults: ["size": 1, "color": 0, "sounds": false, "hideInFullScreen": true])
+        settings.register(defaults: ["size": 1, "color": 0, "sounds": false, "hideInFullScreen": true, "shortcut": 1])
 
         window = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
         window.isOpaque = false
@@ -75,6 +77,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         status.button?.title = "🐙"
         status.button?.setAccessibilityLabel("Pulpo")
         checkMotion()
+        _ = shortcut.use(settings.integer(forKey: "shortcut"))
         apply()
         octopus.play(.wave)
     }
@@ -173,7 +176,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func frame(_ link: CADisplayLink) {
         let mouse = NSEvent.mouseLocation
-        if let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) })?.visibleFrame {
+        if let display = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) {
+            if let old = self.display, old != display.frame {
+                octopus.changeDisplay()
+                checkFullScreen()
+            }
+            self.display = display.frame
+            let screen = display.visibleFrame
             octopus.bounds = (V2(Float(screen.minX), Float(screen.minY)), V2(Float(screen.maxX), Float(screen.maxY)))
         }
         let elapsed = Float(link.timestamp - lastFrame)
@@ -230,6 +239,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let menu = NSMenu()
         menu.addItem(item(paused ? "Resume" : "Pause", #selector(togglePause)))
         menu.addItem(.separator())
+        menu.addItem(submenu("Pause Shortcut", Shortcut.choices.map(\.name), "shortcut", #selector(pickShortcut)))
         menu.addItem(submenu("Colour", Self.colors.map(\.0), "color", #selector(pickColor)))
         menu.addItem(submenu("Size", Self.sizes.map(\.0), "size", #selector(pickSize)))
         menu.addItem(item("Sounds", #selector(toggleSounds), on: settings.bool(forKey: "sounds")))
@@ -264,6 +274,20 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func togglePause() { paused.toggle(); apply() }
+    @objc private func pickShortcut(_ item: NSMenuItem) {
+        if shortcut.use(item.tag) {
+            settings.set(item.tag, forKey: "shortcut")
+        } else {
+            _ = shortcut.use(settings.integer(forKey: "shortcut"))
+            let alert = NSAlert()
+            alert.messageText = "\(item.title) is not available"
+            alert.informativeText = "Another app may already use this shortcut."
+            NSApp.activate(ignoringOtherApps: true)
+            alert.runModal()
+        }
+        apply()
+    }
+
     @objc private func pickColor(_ item: NSMenuItem) { settings.set(item.tag, forKey: "color"); apply() }
     @objc private func pickSize(_ item: NSMenuItem) { settings.set(item.tag, forKey: "size"); apply() }
     @objc private func toggleSounds() { settings.set(!settings.bool(forKey: "sounds"), forKey: "sounds"); apply() }

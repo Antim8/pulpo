@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import simd
 
 /// Command-line helpers used by build.sh: a self-test, the app icon and pictures of every clip.
@@ -232,6 +233,37 @@ enum Dev {
         check(octopus.clip == .cheer, "five fast clicks make it cheer")
         octopus.volumeChanged(to: 0.5, muted: true)
         check(octopus.clip == .hush, "muting makes it hush")
+
+        // From one display to another and back again quickly: never seen anywhere between them, never cut off at the border.
+        octopus.bounds = (V2(0, 0), V2(1400, 900))
+        pointer = V2(1300, 400)
+        wait(4)
+        for (x, seconds) in [(Float(1500), 1.5), (1380, 0.1), (1500, 0.05), (1380, 1.5)] {
+            let isRight = x > 1400
+            pointer = V2(x, 450)
+            octopus.bounds = isRight ? (V2(1400, 0), V2(3000, 900)) : (V2(0, 0), V2(1400, 900))
+            octopus.play(.rock)
+            octopus.changeDisplay()
+            check(octopus.clip == nil, "it does not arrive as a rock")
+            for _ in 0..<Int(seconds * 60) {
+                wait(1 / 60.0)
+                check(octopus.look.view.z == 0 || abs(octopus.position.x - 1400) >= 30, "it shows between two displays at \(octopus.position.x)")
+                checkInside(octopus, "Changing displays")
+            }
+            guard seconds > 1 else { continue }
+            check((octopus.position.x > 1400) == isRight && simd_distance(octopus.position, pointer) < 95, "it comes up beside the pointer on the other display")
+            check(octopus.look.view.z == 1 / Octopus.reach, "it is back to its full size after changing displays")
+        }
+        octopus.bounds = nil
+
+        // macOS accepts every shortcut on offer, and a press reaches its action.
+        var presses = 0
+        let shortcut = Shortcut { presses += 1 }
+        for choice in Shortcut.choices.indices { check(shortcut.use(choice), "macOS refuses the shortcut \(Shortcut.choices[choice].name)") }
+        var event: EventRef?
+        CreateEvent(nil, OSType(kEventClassKeyboard), UInt32(kEventHotKeyPressed), 0, 0, &event)
+        SendEventToEventTarget(event, GetApplicationEventTarget())
+        check(presses == 1, "the shortcut does nothing")
 
         // Window lists as measured on a MacBook with a notch, in AppKit coordinates.
         let screen = CGRect(x: 0, y: 0, width: 1728, height: 1117), zoomed = CGRect(x: 0, y: 0, width: 1728, height: 1084)

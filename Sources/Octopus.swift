@@ -70,6 +70,7 @@ final class Octopus {
     private var pounceUntil = -1.0
     private var pushDirection = V2(1, 0)
     private var menuSpot: V2?              // where a menu opened, in points
+    private var isDiving = false, pop: Float = 1   // changes displays: shrinks to nothing, pops up on the other one
     private var inkWaits = false           // until it has moved off the menu
     private var selectedFrom: V2?          // where a text selection began
     private var lastDrag = Drag.none
@@ -103,7 +104,7 @@ final class Octopus {
 
     /// Fast while it moves, slower when it sits, to save battery.
     var frameRate: Float {
-        if speed > 150 || lastDrag != .none || size != wantedSize || climb > 0.1 || clip == .tap { return 120 }
+        if speed > 150 || pop < 1 || lastDrag != .none || size != wantedSize || climb > 0.1 || clip == .tap { return 120 }
         if isMoving { return 60 }   // crawling looks the same and costs a third less
         if isAsleep { return 15 }
         return clip != nil || time - lastActive < 1.5 ? 60 : 30
@@ -146,9 +147,22 @@ final class Octopus {
 
     func menuClosed() { menuSpot = nil; menus = []; inkWaits = false; wake() }
 
+    /// The pointer went to another display. A window only shows on one, so it must not walk across.
+    func changeDisplay() {
+        guard isPlaced else { return }
+        wake()
+        isMoving = true
+        isStrolling = false
+        pounceUntil = -1
+        clip = nil
+        isDiving = !isCalm   // fades anyway
+    }
+
     /// Comes back beside the pointer and waves.
     func appear() {
         isPlaced = false
+        isDiving = false
+        pop = 0
         lastPointer = nil
         velocity = .zero
         isMoving = false
@@ -254,7 +268,7 @@ final class Octopus {
             nextEmit = time + 0.15
         }
 
-        let before = position
+        let before = position, isPopping = isDiving
         travel(drag, dt)
         rest()
         if lastDrag == .push && drag == .none { play(.proud) }
@@ -270,7 +284,7 @@ final class Octopus {
             squashSpeed += (-squash * 260 - squashSpeed * 13) * dt / 4
             squash = simd_clamp(squash + squashSpeed * dt / 4, -0.3, 0.3)
         }
-        build(settle(into: currentPose(dt), dt), moved: isCalm ? .zero : position - before, dt)
+        build(settle(into: currentPose(dt), dt), moved: isCalm || isPopping ? .zero : position - before, dt)
     }
 
     /// Decides where to go and moves there at its own pace.
@@ -343,6 +357,18 @@ final class Octopus {
                 }
             }
             return
+        }
+
+        pop = simd_clamp(pop + (isDiving ? -dt : dt) / 0.16, 0, 1)
+        if isDiving {
+            velocity = .zero
+            guard pop == 0 else { return }
+            position = goal
+            particles = []
+            isDiving = false
+            isMoving = false
+            arrived = time
+            squashSpeed = 5
         }
 
         if isMoving && clip != .dizzy {
@@ -566,7 +592,7 @@ final class Octopus {
         color = simd_mix(color, V3(0.56, 0.54, 0.5), V3(repeating: p.stone * 0.9))
         color *= simd_mix(V3(repeating: 1), V3(0.78, 0.78, 0.92), V3(repeating: sleepiness))
         look.tint = V4(color, 1)
-        look.view = V4(0, 0, size / fullSize / Self.reach, t.truncatingRemainder(dividingBy: 1000))
+        look.view = V4(0, 0, size / fullSize * pop / Self.reach, t.truncatingRemainder(dividingBy: 1000))
         look.effect.x = p.shimmer
     }
 
