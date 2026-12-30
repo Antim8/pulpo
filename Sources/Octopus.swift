@@ -801,7 +801,7 @@ final class Octopus {
                 if length > limit { joint = goals[k] + gap * (limit / max(length, 1e-4)); armSpeeds[i][k] *= 0.8 }
                 arms[i][k] = joint
             }
-            solid.addArm(arms[i], from: 6, to: 1.7)
+            solid.addArm(arms[i], from: 6, to: 1.7, under: lean.act(V3(-out.x * 0.5, -1, -out.z * 0.5)))
         }
         addProps(body, t)
         addToys(body, t)
@@ -813,6 +813,9 @@ final class Octopus {
         look.tint = V4(color, 1)
         look.view = V4(0, 0, size / fullSize * pop / Self.reach, t.truncatingRemainder(dividingBy: 1000))
         look.effect = V4(p.shimmer, Float(pattern.rawValue), 0, 0)
+        look.body = V4(body, 0)
+        look.bodyTurn = facing.vector
+        look.bodySize = V4(17.5 * scale.x, Self.headHeight * scale.y, 17.5 * scale.z, 0)
     }
 
     /// The top of the head is a weight on a spring: it stays behind when the body starts and swings on when it stops.
@@ -1063,8 +1066,18 @@ final class Octopus {
         func corner(_ x: Float, _ y: Float, _ alpha: Float) -> Vertex {
             Vertex(position: V4(x, y, 0, 0), normal: V4(0, 0, 1, 0), color: V4(0, 0, 0, alpha))
         }
-        mesh.vertices = [corner(0, 0, 0.34)] + (0..<24).map { let a = Float($0) / 24 * 2 * .pi; return corner(cos(a), sin(a), 0) }
-        for k in 0..<UInt32(24) { mesh.indices += [0, k + 1, (k + 1) % 24 + 1] }
+        // Dark in the middle, fading out softly.
+        let rings = 6, sides = 24
+        for ring in 0...rings {
+            let r = Float(ring) / Float(rings), fade = (1 - r * r) * (1 - r * r)
+            for j in 0..<sides { let a = Float(j) / Float(sides) * 2 * .pi; mesh.vertices.append(corner(cos(a) * r, sin(a) * r, 0.42 * fade)) }
+        }
+        for ring in 0..<rings {
+            for j in 0..<sides {
+                let a = UInt32(ring * sides + j), b = UInt32(ring * sides + (j + 1) % sides), row = UInt32(sides)
+                mesh.indices += [a, a + row, b, b, a + row, b + row]
+            }
+        }
         return mesh
     }()
 

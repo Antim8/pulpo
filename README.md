@@ -4,7 +4,7 @@
 
 A small 3D octopus that lives on your Mac's desktop. It follows your pointer at its own pace, sits down next to it, and joins in with what you do: it slaps where you click, pushes the files you drag, climbs along when you scroll, and naps when you leave it alone.
 
-![Thirty animations side by side](docs/clips.gif)
+![All animations side by side](docs/clips.gif)
 
 - **Native and small:** plain Swift and Metal, no dependencies, about 27 MB of memory.
 - **No permissions:** it never asks for Accessibility, Screen Recording or Input Monitoring.
@@ -88,7 +88,7 @@ There are no sprites or model files. A small rig, one body and eight arms, is po
 2. **Decide.** The octopus has its own position. It notices when you leave, picks a side to sit on, and chooses to crawl, hop or jet by speed.
 3. **Pose.** Continuous states such as walking, pushing and napping are blended. One-shot clips such as a slap go on top.
 4. **Follow through.** While crawling, each arm tip stays planted until the body has moved past it. Every arm joint swings to its goal on a small spring, the tip slowest. The soft head stays behind when the body starts and swings on when it stops. Before running off, it crouches. Eyes and mouth change shape like in a blink.
-5. **Draw.** One mesh for solid parts and one for see-through effects. It draws 60 frames per second whenever something moves, 30 at rest and 15 when napping. Each picture appears together with the window's new position, so it does not tremble on the way. It stops while the display is off or the screen is locked.
+5. **Draw.** One mesh for solid parts and one for see-through effects. The shader lets the arms grow out of the head without a seam and adds suckers, soft shade and the wet shine. It draws 60 frames per second whenever something moves, 30 at rest and 15 when napping. Each picture appears together with the window's new position, so it does not tremble on the way. It stops while the display is off or the screen is locked.
 
 On an M1 Pro it uses about 6 % of one CPU core at rest, 3 % when napping, 10 % while it watches a moving pointer and up to 17 % while it follows one that never stops. A second octopus adds about half of that when both are seated. macOS needs extra time to put the moving window on the screen.
 
@@ -129,7 +129,7 @@ To refresh the overview picture (needs [ffmpeg](https://ffmpeg.org)):
 
 ```bash
 build/Pulpo.app/Contents/MacOS/Pulpo --frames build/frames
-ffmpeg -y -framerate 25 -i build/frames/%03d.png -vf "scale=1080:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=160[p];[b][p]paletteuse=dither=bayer:bayer_scale=4" docs/clips.gif
+ffmpeg -y -framerate 25 -i build/frames/%03d.png -vf "fps=20,scale=960:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=160[p];[b][p]paletteuse=dither=none" docs/clips.gif
 ```
 
 ## Known limits

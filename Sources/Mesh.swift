@@ -34,7 +34,7 @@ struct Mesh {
         indices.removeAll(keepingCapacity: true)
     }
 
-    mutating func addTube(_ points: [V3], _ radii: [Float], sides: Int, color: V4 = V4(repeating: 1), skin: Bool = false, lit: Bool = false) {
+    mutating func addTube(_ points: [V3], _ radii: [Float], sides: Int, color: V4 = V4(repeating: 1), skin: Bool = false, lit: Bool = false, under: V3? = nil) {
         let start = UInt32(vertices.count), last = points.count - 1
         var side = V3.zero
         for k in 0...last {
@@ -42,7 +42,7 @@ struct Mesh {
             let span = points[b] - points[a]
             let length = max(simd_length(span), 1e-4)
             let tangent = length > 1e-4 ? span / length : V3(0, 1, 0)
-            if k == 0 { side = simd_cross(tangent, abs(tangent.z) < 0.9 ? V3(0, 0, 1) : V3(0, 1, 0)) }
+            if k == 0 { side = under ?? simd_cross(tangent, abs(tangent.z) < 0.9 ? V3(0, 0, 1) : V3(0, 1, 0)) }
             // Carry the previous ring's frame along, so the tube never twists.
             side = simd_normalize(side - tangent * simd_dot(side, tangent) + V3(1e-6, 0, 0))
             let up = simd_cross(tangent, side)
@@ -63,10 +63,11 @@ struct Mesh {
         }
     }
 
-    /// A skin tube with a round tip, which reaches one end radius past the last point.
-    mutating func addArm(_ points: [V3], from r0: Float, to r1: Float) {
+    /// A skin tube with a round tip, which reaches one end radius past the last point. The suckers sit on the side `under`.
+    mutating func addArm(_ points: [V3], from r0: Float, to r1: Float, under: V3) {
         var p = points
         var r = points.indices.map { mix(r0, r1, pow(Float($0) / Float(points.count - 1), 0.8)) }
+        r[0] *= 0.55; r[1] *= 0.85   // starts slim inside the head, so no edge sticks out
         let end = points[points.count - 1]
         let direction = simd_normalize(end - points[points.count - 2] + V3(0, 0, 1e-4))
         for u: Float in [0.45, 0.75, 0.93, 1] {
@@ -74,7 +75,7 @@ struct Mesh {
             r.append(r1 * (1 - u * u).squareRoot())
         }
         let start = vertices.count
-        addTube(p, r, sides: 12, skin: true)
+        addTube(p, r, sides: 12, skin: true, under: under)
         for i in start..<vertices.count { vertices[i].normal.w += 1 }   // tells the shader it is an arm
     }
 

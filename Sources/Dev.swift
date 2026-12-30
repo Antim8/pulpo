@@ -537,6 +537,16 @@ enum Dev {
         wait(0.4)
         wait(30)
         check(octopus.isAsleep && octopus.frameRate == 15, "it saves the most asleep")
+        // The shader has to know where the head is, or the arms would not blend into it.
+        let placed = Octopus()
+        for _ in 0..<60 { placed.step(1 / 60, pointer: .zero, drag: .none) }
+        if let renderer = try? Renderer() {
+            var lost = placed.look
+            lost.body.y += 500
+            func pixels(_ look: Renderer.Look) -> Data? { renderer.image(placed.solid, placed.clear, look, pixels: 120)?.dataProvider?.data as Data? }
+            check(pixels(placed.look) != nil && pixels(placed.look) != pixels(lost), "arms blend into the head")
+        }
+        check(simd_length(placed.look.body) < 12 && abs(simd_length(placed.look.bodyTurn) - 1) < 0.01, "the shader knows where the head is")
         print("self-test passed (\(demos.count) animations)")
     }
 
