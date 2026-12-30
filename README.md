@@ -8,19 +8,25 @@ A small 3D octopus that lives on your Mac's desktop. It follows your pointer at 
 
 - **Native and small:** plain Swift and Metal, no dependencies, about 27 MB of memory.
 - **No permissions:** it never asks for Accessibility, Screen Recording or Input Monitoring.
-- **Private:** no network access, no analytics. Settings stay on your Mac. When it types along, macOS only tells it how many keys were pressed, never which. When it listens, it only knows that an app is recording; it never hears anything itself.
+- **Private:** no analytics, and it goes online only when you choose *Check for Updates…*. Settings stay on your Mac. When it types along, macOS only tells it how many keys were pressed, never which. When it listens, it only knows that an app is recording; it never hears anything itself.
 
 ## Getting started
 
-You need macOS 14 or later and Xcode (or its command line tools). There is no ready-made download yet.
+You need a Mac with Apple silicon and macOS 14 or later.
+
+1. Download `Pulpo.zip` from the [latest release](https://github.com/Antim8/pulpo/releases/latest) and unpack it.
+2. Drag Pulpo into Applications and open it. macOS blocks it the first time, because Apple has not checked it.
+3. Choose **Open Anyway** in System Settings → Privacy & Security.
+
+Later versions come with *Check for Updates…* in its menu. To remove it, quit Pulpo and delete the app.
+
+To build it yourself you need Xcode or its command line tools:
 
 ```bash
 git clone git@github.com:Antim8/pulpo.git
 cd pulpo
 ./build.sh && open build/Pulpo.app
 ```
-
-To keep it, drag `build/Pulpo.app` into Applications. To remove it, quit Pulpo and delete the app.
 
 Pulpo has no Dock icon. Look for the 🐙 in the menu bar:
 
@@ -34,6 +40,7 @@ Pulpo has no Dock icon. Look for the 🐙 in the menu bar:
 | Colour, Pattern, Hat, Size, Sounds | How it looks and whether you hear it |
 | All Animations… | Every animation in a window, slowed down and with joints if you like |
 | Settings… | Everything else |
+| Check for Updates… | Looks for a new version, installs it and restarts |
 | Quit Pulpo | Quits |
 
 ### Settings
@@ -107,6 +114,7 @@ On an M1 Pro it uses about 6 % of one CPU core at rest, 3 % when napping, 10 % w
 | `Sources/Shortcut.swift` | Keyboard shortcut for pausing |
 | `Sources/Volume.swift`, `Sources/Microphone.swift`, `Sources/Power.swift` | Volume, microphone and battery watchers |
 | `Sources/Sounds.swift` | Sounds, computed in code |
+| `Sources/Updates.swift` | Finds, checks and installs new versions |
 | `Sources/Dev.swift` | Self-test, icon and animation overview |
 
 ## Development
@@ -123,6 +131,14 @@ For other Macs, build for both processors and sign with an Apple Developer ID. S
 ARCHS="arm64 x86_64" SIGN="Developer ID Application: …" ./build.sh
 ```
 
+To publish a version, commit and push, then run:
+
+```bash
+./release.sh 0.2 "What is new"
+```
+
+It signs the download with a key from the keychain of the maintainer's Mac. Installed copies accept only updates signed with that key, so keep a backup of it.
+
 To add an animation, add a case to `Clip` in `Clips.swift`, give it a length and a pose, and list it in `Dev.swift` so that it is tested and shown in the app and the overview.
 
 To refresh the overview picture (needs [ffmpeg](https://ffmpeg.org)):
@@ -138,7 +154,7 @@ ffmpeg -y -framerate 25 -i build/frames/%03d.png -vf "fps=20,scale=960:-1:flags=
 - It hides within about a second after something goes full screen. It stays visible in Split View.
 - Apps that draw their own menus do not report them to macOS, so Pulpo stays big there.
 - *Camouflage* reads only the desktop pictures that come with macOS. With your own picture it uses a light or dark grey, because reading it could make macOS ask for permission.
-- The app is signed for local use only. A copy you send to another Mac is blocked at first launch.
+- The app is not notarised by Apple, so macOS blocks it at first launch on another Mac.
 
 Plans and ideas are in the [issues](https://github.com/Antim8/pulpo/issues).
 

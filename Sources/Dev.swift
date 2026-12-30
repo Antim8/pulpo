@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Carbon.HIToolbox
 import simd
 
@@ -547,6 +548,13 @@ enum Dev {
             check(pixels(placed.look) != nil && pixels(placed.look) != pixels(lost), "arms blend into the head")
         }
         check(simd_length(placed.look.body) < 12 && abs(simd_length(placed.look.bodyTurn) - 1) < 0.01, "the shader knows where the head is")
+        check(Updates.isNewer("0.10", than: "0.9") && Updates.isNewer("1.0", than: "0.9.1"), "it notices a newer version")
+        check(!Updates.isNewer("0.1", than: "0.1") && !Updates.isNewer("0.9", than: "0.10"), "it never goes back to an older version")
+        let signer = Curve25519.Signing.PrivateKey(), update = Data("update".utf8), key = signer.publicKey.rawRepresentation.base64EncodedString()
+        let signature = (try? signer.signature(for: update)) ?? Data()
+        check(Updates.isGenuine(update, signature, key), "it accepts a genuine update")
+        check(!Updates.isGenuine(Data("updatE".utf8), signature, key) && !Updates.isGenuine(update, Data(), key), "it refuses a changed update")
+        check(!Updates.isGenuine(update, signature, Curve25519.Signing.PrivateKey().publicKey.rawRepresentation.base64EncodedString()), "it refuses a foreign update")
         print("self-test passed (\(demos.count) animations)")
     }
 

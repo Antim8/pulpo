@@ -339,6 +339,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
         menu.addItem(.separator())
         add("All Animations…", to: menu) { [self] in open("Pulpo Animations", GalleryView()) }
         add("Settings…", to: menu) { [self] in open("Pulpo Settings", SettingsView()) }
+        add("Check for Updates…", to: menu) { Task { await Updates.check() } }
         add("Quit Pulpo", to: menu) { NSApp.terminate(nil) }
     }
 
