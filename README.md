@@ -162,4 +162,8 @@ Plans and ideas are in the [issues](https://github.com/Antim8/pulpo/issues).
 
 The idea of an animal that keeps your pointer company comes from [catcursor.space](https://catcursor.space). Pulpo is an independent project: its character, animations, code and sounds are its own.
 
-No licence has been chosen yet.
+## Licence
+
+Free for personal use, non-profits, schools and public institutions. For commercial use, please ask first by opening an [issue](https://github.com/Antim8/pulpo/issues).
+
+The exact terms are in the [PolyForm Noncommercial License 1.0.0](LICENSE.md). You may change and share Pulpo for noncommercial purposes; pass the licence and its copyright notice on with every copy.
