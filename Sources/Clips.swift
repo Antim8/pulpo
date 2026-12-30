@@ -104,6 +104,8 @@ struct Pose {
     mutating func apply(_ clip: Clip, _ u: Float, _ t: Float, loudness: Float, aim: V3, arm: Int) {
         let on = ramp(0, 0.14, u) * (1 - ramp(0.84, 1, u))
         let hump = sin(.pi * u)
+        // A short crouch before big movements.
+        let wind = ramp(0, 0.07, u) * (1 - ramp(0.07, 0.2, u))
         switch clip {
         case .tap:
             // Wind up high, slap down on the click point, pull back.
@@ -126,14 +128,15 @@ struct Pose {
             eyes = .wide
             mouth = .gasp
         case .twirl:
-            turn = ramp(0, 1, u) * 4 * .pi
+            turn = ramp(0.08, 0.95, u) * 4 * .pi - 0.55 * wind
+            squash = -0.16 * wind
             arms(37, 5, 4, on)
             hop += hump * 11
             eyes = .happy
         case .cheer:
             let bounce = abs(sin(t * 7.5)) * on
             hop += bounce * 10
-            squash = (bounce - 0.5) * 0.14 * on
+            squash = (bounce - 0.5) * 0.14 * on - 0.12 * wind
             for (arm, x) in [(Self.left, Float(-27)), (Self.right, 27)] { reach(arm, x + sin(t * 15) * 4, 23, 8, on) }
             shimmer = on
             eyes = .happy
@@ -176,7 +179,7 @@ struct Pose {
         case .proud:
             let bounce = abs(sin(u * 2 * .pi)) * on
             hop += bounce * 12
-            squash = (bounce - 0.4) * 0.16 * on
+            squash = (bounce - 0.4) * 0.16 * on - 0.12 * wind
             arms(35, 6, 9, on)
             eyes = .happy
         case .wake:

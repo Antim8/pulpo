@@ -313,6 +313,29 @@ enum Dev {
         waitTuned(3)
         check(!tuned.isAsleep && simd_distance(tuned.position, pointer) < 130, "it comes back from the corner")
 
+        // Springs calm down at every frame rate, and the soft head swings behind without ever staying bent.
+        for rate: Float in [14, 30, 120] {
+            var x = V2(100, 0), speed = V2.zero, most: Float = 0
+            for _ in 0..<Int(rate * 3) { spring(&x, &speed, to: .zero, 96, 0.3, 1 / rate); most = max(most, simd_length(x)) }
+            check(most <= 100 && simd_length(x) < 0.1, "a spring gets out of hand at \(rate) frames per second")
+        }
+        for isCalm in [false, true] {
+            let soft = Octopus()
+            soft.isCalm = isCalm
+            soft.ignored = [.gestures, .strolls]
+            func waitSoft(_ seconds: Double, _ at: V2, _ each: () -> Void = {}) { for _ in 0..<Int(seconds * 120) { soft.step(1 / 120, pointer: at, drag: .none); each() } }
+            waitSoft(3, .zero)
+            check(simd_length(soft.sway) < 0.2, "the head is upright at rest, not \(soft.sway)")
+            var behind: Float = 0, after: Float = 0, most: Float = 0
+            waitSoft(3, V2(500, 0)) { behind = min(behind, soft.sway.x); after = max(after, soft.sway.x); most = max(most, simd_length(soft.sway)) }
+            check(isCalm ? most == 0 : behind < -3 && after > 1, "the head swings behind, then on: \(behind) \(after), Reduce Motion \(isCalm)")
+            soft.play(.yawn)
+            waitSoft(1, V2(500, 0))
+            check(soft.face == .closed, "it closes its eyes to yawn")
+            waitSoft(4, V2(500, 0))
+            check(soft.face == .open && simd_length(soft.sway) < 0.2, "then it opens them and sits still")
+        }
+
         // Typing, petting, snacks, a tired day.
         let fed = Octopus()
         fed.ignored = [.gestures, .strolls]
@@ -505,14 +528,13 @@ enum Dev {
         pointer += V2(70, 0)
         var rates: Set<Float> = []
         for _ in 0..<90 { wait(1 / 60.0); rates.insert(octopus.frameRate) }
-        check(rates == [120], "everything that moves gets 120 frames per second, not \(rates)")
+        check(rates == [60], "everything that moves gets 60 frames per second, not \(rates)")
         octopus.ignored = [.gestures, .strolls]
         wait(6)
         check(octopus.frameRate == 30, "it saves battery at rest, but gets \(octopus.frameRate)")
         octopus.ignored = []
         pointer += V2(1500, 0)
         wait(0.4)
-        check(octopus.frameRate == 120, "fast moves get 120 frames per second")
         wait(30)
         check(octopus.isAsleep && octopus.frameRate == 15, "it saves the most asleep")
         print("self-test passed (\(demos.count) animations)")

@@ -239,9 +239,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
             friend.draw()
         }
 
-        let rate = min(max(octopus.frameRate, friend?.octopus.frameRate ?? 0), ProcessInfo.processInfo.isLowPowerModeEnabled ? 60 : 120)
+        let rate = max(octopus.frameRate, friend?.octopus.frameRate ?? 0)
         if link.preferredFrameRateRange.preferred != rate {
-            link.preferredFrameRateRange = CAFrameRateRange(minimum: min(rate, 60), maximum: rate, preferred: rate)
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: rate, maximum: rate, preferred: rate)
         }
     }
 

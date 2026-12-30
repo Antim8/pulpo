@@ -8,6 +8,15 @@ func mix(_ a: Float, _ b: Float, _ t: Float) -> Float { a + (b - a) * t }
 /// 0 below `a`, 1 above `b`, smooth in between.
 func ramp(_ a: Float, _ b: Float, _ x: Float) -> Float { simd_smoothstep(a, b, x) }
 
+/// Moves `x` towards `target` like a weight on a spring. Starts gently, and overshoots if `damping` is below 1.
+/// Stable at any frame rate, because it solves for the end of the step.
+func spring<T: SIMD>(_ x: inout T, _ speed: inout T, to target: T, _ stiffness: Float, _ damping: Float, _ dt: Float) where T.Scalar == Float {
+    let friction = 1 + 2 * dt * damping * stiffness, pull = dt * stiffness * stiffness, whole = 1 / (friction + dt * pull)
+    let next = (friction * x + dt * speed + dt * pull * target) * whole
+    speed = (speed + pull * (target - x)) * whole
+    x = next
+}
+
 /// Same memory layout as `V` in the shader.
 struct Vertex {
     var position: V4   // w: 0 = flat colour, 1...2 = skin (lit, tinted, patterned), 3...4 = lit only; the fraction runs around the tube

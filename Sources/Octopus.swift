@@ -108,6 +108,13 @@ final class Octopus {
     private var climb: Float = 0, climbPhase: Float = 0, kelpTravel: Float = 0, heardClimb: Float = 0
     private var gait: Float = 0
     private var shown = Pose(), shownTint: V3?
+    private var shownSpeed = Pose()        // how fast each part of `shown` changes
+    private var armSpeeds = [[V3]](repeating: [], count: Pose.armCount)
+    private(set) var sway = V2.zero        // the soft head swings behind
+    private var swaySpeed = V2.zero, lastBody = V2.zero, bodySpeed = V2.zero
+    private var crouch: Float = 0          // gathers itself before it runs off
+    private(set) var face = Eyes.open
+    private var faceOpen: Float = 1, eyeSize = V2(1, 1), mouthSize = V2.zero
     private(set) var arms = [[V3]](repeating: [], count: Pose.armCount)
     private var feet = [Foot](repeating: Foot(), count: Pose.armCount)
     private var particles: [Particle] = []
@@ -122,11 +129,11 @@ final class Octopus {
         var age: Float = 0
     }
 
-    /// Fast whenever something moves, slower at rest to save battery. At rest it moves less than a pixel per frame anyway.
+    /// 60 looks as smooth as 120 and costs less. At rest it moves less than a pixel per frame anyway.
     var frameRate: Float {
-        if isMoving || pop < 1 || lastDrag != .none || size != wantedSize || climb > 0.1 || clip != nil || snack != nil { return 120 }
+        if isMoving || pop < 1 || lastDrag != .none || size != wantedSize || climb > 0.1 || clip != nil || snack != nil { return 60 }
         if isAsleep { return sleepiness > 0.95 ? 15 : 60 }
-        return time - max(lastActive, arrived) < 1.5 ? 120 : holding > 0.02 ? 60 : 30
+        return time - max(lastActive, arrived) < 1.5 || holding > 0.02 ? 60 : 30
     }
 
     private var wantedSize: Float { menuSpot == nil ? fullSize : fullSize * menuSize }
@@ -372,6 +379,7 @@ final class Octopus {
         climb *= exp(-dt * 2.2)
         fade = mix(fade, isOnText && !isMoving && time - lastPointed > 1.5 ? 0.4 : 1, ease(4))
         typing = mix(typing, time - lastKey < 1.3 && !isMoving && clip == nil && menuSpot == nil ? 1 : 0, ease(9))
+        crouch = mix(crouch, noticing > 0 ? 1 : 0, ease(noticing > 0 ? 24 : 12))
         headset = mix(headset, isListening ? 1 : 0, ease(9))
         holding = mix(holding, isListening && !isMoving && !isAsleep && clip == nil && menuSpot == nil && typing < 0.1 ? 1 : 0, ease(9))
         for i in strikes.indices { strikes[i] *= exp(-dt * 13) }
@@ -468,6 +476,7 @@ final class Octopus {
                 if noticing > 0.12 {
                     noticing = 0
                     isMoving = true
+                    squashSpeed = 3.5   // and off it goes
                     if isAsleep { play(.wake) }
                     wake()
                 }
@@ -579,6 +588,10 @@ final class Octopus {
         if simd_length(aim) > 1 { p.gaze = simd_normalize(aim) * 1.4 }
         p.yaw = simd_clamp(aim.x / 90, -0.6, 0.6) * calm
         p.pitch -= simd_clamp(aim.y / 200, -0.15, 0.25) * calm
+
+        // Crouch and lean back before running off.
+        p.squash -= 0.13 * crouch
+        p.roll += simd_clamp(aim.x / 100, -1, 1) * 0.16 * crouch
 
         // Crawl: face the way it goes. The feet do the rest.
         p.yaw += simd_clamp(heading.x * 0.85, -0.85, 0.85) * (1 - calm) * (1 - jet)
@@ -698,12 +711,23 @@ final class Octopus {
     private func settle(into p: Pose, _ dt: Float) -> Pose {
         let old = shown
         shown = p
-        func follow(_ path: WritableKeyPath<Pose, Float>, _ rate: Float) {
-            shown[keyPath: path] = mix(old[keyPath: path], p[keyPath: path], 1 - exp(-dt * rate))
+        func follow(_ x: V4, _ speed: V4, _ target: V4, _ stiffness: Float, _ damping: Float) -> (V4, V4) {
+            var x = x, speed = speed
+            spring(&x, &speed, to: target, stiffness, isCalm ? 1 : damping, dt)
+            return (x, speed)
         }
-        for path in [\Pose.yaw, \.pitch, \.roll] { follow(path, 14) }
-        for path in [\Pose.squash, \.puff, \.spread, \.sag, \.curl, \.shift.x, \.shift.y, \.hop] { follow(path, 30) }
-        for path in [\Pose.shimmer, \.pale, \.stone, \.gaze.x, \.gaze.y] { follow(path, 10) }
+        func fade(_ path: WritableKeyPath<Pose, Float>) { shown[keyPath: path] = mix(old[keyPath: path], p[keyPath: path], 1 - exp(-dt * 10)) }
+        let v = shownSpeed
+        let turn = follow(V4(old.yaw, old.pitch, old.roll, 0), V4(v.yaw, v.pitch, v.roll, 0), V4(p.yaw, p.pitch, p.roll, 0), 20, 0.6)
+        (shown.yaw, shown.pitch, shown.roll) = (turn.0.x, turn.0.y, turn.0.z)
+        (shownSpeed.yaw, shownSpeed.pitch, shownSpeed.roll) = (turn.1.x, turn.1.y, turn.1.z)
+        let place = follow(V4(old.shift.x, old.shift.y, old.hop, old.squash), V4(v.shift.x, v.shift.y, v.hop, v.squash), V4(p.shift.x, p.shift.y, p.hop, p.squash), 46, 0.7)
+        (shown.shift, shown.hop, shown.squash) = (V2(place.0.x, place.0.y), place.0.z, place.0.w)
+        (shownSpeed.shift, shownSpeed.hop, shownSpeed.squash) = (V2(place.1.x, place.1.y), place.1.z, place.1.w)
+        let shape = follow(V4(old.puff, old.spread, old.sag, old.curl), V4(v.puff, v.spread, v.sag, v.curl), V4(p.puff, p.spread, p.sag, p.curl), 46, 0.7)
+        (shown.puff, shown.spread, shown.sag, shown.curl) = (shape.0.x, shape.0.y, shape.0.z, shape.0.w)
+        (shownSpeed.puff, shownSpeed.spread, shownSpeed.sag, shownSpeed.curl) = (shape.1.x, shape.1.y, shape.1.z, shape.1.w)
+        for path in [\Pose.shimmer, \.pale, \.stone, \.gaze.x, \.gaze.y] { fade(path) }
         return shown
     }
 
@@ -724,8 +748,23 @@ final class Octopus {
         clear.add(Self.shadow, at: V3(p.shift.x, -27, -110), scale: V3((p.spread + 7) * (1 - height * 0.5), 9 * (1 - height * 0.5), 1),
                   tint: V4(1, 1, 1, (1 - height) * (1 - max(jet, towing, climbing))))
 
+        let solidHead = solid.vertices.count, clearHead = clear.vertices.count
         solid.add(Self.bulb, at: body, turn: facing, scale: scale)
-        addFace(p, body, facing, scale)
+        addFace(p, body, facing, scale, dt)
+        if let mesh = hat.mesh {
+            solid.add(mesh, at: body + facing.act(V3(-4, 17.5, 1) * scale), turn: facing * simd_quatf(angle: 0.2, axis: V3(0, 0, 1)), scale: V3(repeating: 1 + p.puff))
+        }
+        if headset > 0.02 { solid.add(Toy.headphones, at: body + facing.act(V3(0, 4, -1) * scale), turn: facing, scale: scale * mix(1.5, 1, headset) * min(headset * 3, 1)) }
+        swing(V2(body.x, body.y), moved, dt)
+        // Bends the head and all it wears, more towards the top.
+        let up = facing.act(V3(0, 1, 0)), bend = sway * (1 - p.stone)
+        func swingAlong(_ v: inout Vertex) {
+            let height = max(simd_dot(V3(v.position.x, v.position.y, v.position.z) - body, up) + 12, 0) / 32
+            v.position.x += bend.x * height * height
+            v.position.y += bend.y * height * height
+        }
+        for i in solidHead..<solid.vertices.count { swingAlong(&solid.vertices[i]) }
+        for i in clearHead..<clear.vertices.count { swingAlong(&clear.vertices[i]) }
 
         let count = Float(Pose.armCount), walking = max(crawl, 0)
         for i in 0..<Pose.armCount {
@@ -750,23 +789,20 @@ final class Octopus {
                 }
                 goals.append(body + lean.act(q))
             }
-            // Each joint chases its goal, the tip slowest. That gives follow-through for free.
-            if arms[i].isEmpty { arms[i] = goals }
+            // Each joint swings to its goal, the tip slowest and loosest. That gives follow-through for free.
+            if arms[i].isEmpty { arms[i] = goals; armSpeeds[i] = goals.map { _ in .zero } }
             let grip = p.reach[i]?.weight ?? 0
             for k in 0..<Self.joints {
                 let s = Float(k) / Float(Self.joints - 1)
-                var gap = arms[i][k] - V3(moved.x, moved.y, 0) - goals[k]
-                gap *= k == 0 ? 0 : exp(-dt * mix(48, 15 + 40 * max(grip, walking), s))
-                let limit = 28 * s, length = simd_length(gap)
-                if length > limit { gap *= limit / length }
-                arms[i][k] = goals[k] + gap
+                let firm = max(grip, walking), damping = isCalm ? 1 : mix(1, 0.55, s * (1 - firm))
+                var joint = arms[i][k] - V3(moved.x, moved.y, 0)
+                spring(&joint, &armSpeeds[i][k], to: goals[k], mix(48, 15 + 40 * firm, s) * 2 * damping, damping, dt)
+                let gap = joint - goals[k], limit = 28 * s, length = simd_length(gap)
+                if length > limit { joint = goals[k] + gap * (limit / max(length, 1e-4)); armSpeeds[i][k] *= 0.8 }
+                arms[i][k] = joint
             }
             solid.addArm(arms[i], from: 6, to: 1.7)
         }
-        if let mesh = hat.mesh {
-            solid.add(mesh, at: body + facing.act(V3(-4, 17.5, 1) * scale), turn: facing * simd_quatf(angle: 0.2, axis: V3(0, 0, 1)), scale: V3(repeating: 1 + p.puff))
-        }
-        if headset > 0.02 { solid.add(Toy.headphones, at: body + facing.act(V3(0, 4, -1) * scale), turn: facing, scale: scale * mix(1.5, 1, headset) * min(headset * 3, 1)) }
         addProps(body, t)
         addToys(body, t)
         updateParticles(moved, dt)
@@ -777,6 +813,18 @@ final class Octopus {
         look.tint = V4(color, 1)
         look.view = V4(0, 0, size / fullSize * pop / Self.reach, t.truncatingRemainder(dividingBy: 1000))
         look.effect = V4(p.shimmer, Float(pattern.rawValue), 0, 0)
+    }
+
+    /// The top of the head is a weight on a spring: it stays behind when the body starts and swings on when it stops.
+    private func swing(_ body: V2, _ moved: V2, _ dt: Float) {
+        let now = (moved + body - lastBody) / dt
+        lastBody = body
+        guard !isCalm else { sway = .zero; swaySpeed = .zero; bodySpeed = now; return }
+        swaySpeed -= (now - bodySpeed) * 0.42
+        bodySpeed = now
+        spring(&sway, &swaySpeed, to: .zero, 21, 0.3, dt)
+        let length = simd_length(sway)
+        if length > 6.5 { sway *= 6.5 / length; swaySpeed *= 0.8 }
     }
 
     /// Plants one arm tip on the desktop, and steps ahead once the body has moved past it.
@@ -1020,7 +1068,7 @@ final class Octopus {
         return mesh
     }()
 
-    private func addFace(_ p: Pose, _ body: V3, _ facing: simd_quatf, _ scale: V3) {
+    private func addFace(_ p: Pose, _ body: V3, _ facing: simd_quatf, _ scale: V3, _ dt: Float) {
         func put(_ mesh: Mesh, _ x: Float, _ y: Float, lift: Float = 0, size: V3 = V3(repeating: 1), spin: Float = 0, tint: V4 = V4(repeating: 1), seeThrough: Bool = false) {
             let place = Self.onHead(x, y)
             let point = place.point + place.turn.act(V3(0, 0, lift))
@@ -1028,28 +1076,35 @@ final class Octopus {
             if seeThrough { clear.add(mesh, at: body + facing.act(point * scale), turn: turn, scale: size, tint: tint) }
             else { solid.add(mesh, at: body + facing.act(point * scale), turn: turn, scale: size, tint: tint) }
         }
-        let blink = time.truncatingRemainder(dividingBy: 4.3) < 0.13
+        // Round eyes change their size. Between other shapes they close to a line and open as the new one, just like a blink.
+        func isRound(_ eyes: Eyes) -> Bool { eyes == .open || eyes == .wide || eyes == .sleepy }
+        if isRound(face) && isRound(p.eyes) { face = p.eyes }
+        let blink = isRound(face) && time.truncatingRemainder(dividingBy: 4.3) < 0.09
+        faceOpen = simd_clamp(faceOpen + (face != p.eyes || blink ? -dt : dt) / 0.055, 0, 1)
+        if faceOpen == 0 { face = p.eyes }
+        let ease = 1 - exp(-dt * 22), open = mix(0.12, 1, faceOpen)
+        eyeSize = simd_mix(eyeSize, face == .wide ? V2(1.14, 1.16) : face == .sleepy ? V2(1, 0.5) : V2(1, 1), V2(repeating: ease))
         for side: Float in [-1, 1] {
             let x = side * 7.2 + p.gaze.x, y = -2.5 + p.gaze.y
-            switch p.eyes {
-            case .open: put(Self.openEye, x, y, size: V3(1, blink ? 0.12 : 1, 1))
-            case .wide: put(Self.openEye, x, y, size: V3(1.14, 1.16, 1))
-            case .closed: put(Self.lid, x, y, lift: 0.7)
-            case .sleepy: put(Self.openEye, x, y - 1, size: V3(1, blink ? 0.12 : 0.5, 1))
-            case .happy: put(Self.lid, x, y, lift: 0.7, size: V3(1, -1, 1))
-            case .wink where side > 0: put(Self.lid, x, y, lift: 0.7, size: V3(1, -1, 1))
-            case .wink: put(Self.openEye, x, y)
-            case .strain: put(Self.squeezed, x, y, lift: 0.7, size: V3(-side, 1, 1))
-            case .dizzy: put(Self.spiral, x, y, lift: 1.3, spin: -Float(time) * 7)
+            switch face {
+            case .open, .wide, .sleepy: put(Self.openEye, x, y - (1 - min(eyeSize.y, 1)) * 2, size: V3(eyeSize.x, eyeSize.y * open, 1))
+            case .closed: put(Self.lid, x, y, lift: 0.7, size: V3(1, open, 1))
+            case .happy: put(Self.lid, x, y, lift: 0.7, size: V3(1, -open, 1))
+            case .wink where side > 0: put(Self.lid, x, y, lift: 0.7, size: V3(1, -open, 1))
+            case .wink: put(Self.openEye, x, y, size: V3(1, open, 1))
+            case .strain: put(Self.squeezed, x, y, lift: 0.7, size: V3(-side, open, 1))
+            case .dizzy: put(Self.spiral, x, y, lift: 1.3, size: V3(open, open, 1), spin: -Float(time) * 7)
             }
             put(Self.ball, side * 11.5, -8, size: V3(3.1, 1.95, 0.55), tint: V4(1, 0.4, 0.55, 0.5), seeThrough: true)
         }
-        switch p.mouth {
-        case .smile: put(Self.smile, 0, -7.6, lift: 0.4)
-        case .gasp: put(Self.ball, 0, -8, size: V3(1.7, 2.2, 0.6), tint: Self.ink)
-        case .wide:
-            put(Self.ball, 0, -8.5, size: V3(3.2, 3.8, 0.7), tint: Self.ink)
-            put(Self.ball, 0, -10.3, lift: 0.5, size: V3(2, 1.5, 0.5), tint: V4(1, 0.5, 0.55, 1))
+        // The mouth opens out of the smile.
+        mouthSize = simd_mix(mouthSize, p.mouth == .wide ? V2(3.2, 3.8) : p.mouth == .gasp ? V2(1.7, 2.2) : .zero, V2(repeating: ease))
+        let tall = mouthSize.y
+        if tall < 0.7 { put(Self.smile, 0, -7.6, lift: 0.4) }
+        else {
+            put(Self.ball, 0, -7.6 - tall * 0.23, size: V3(mix(2.4, mouthSize.x, ramp(0.6, 1.8, tall)), tall, 0.7), tint: Self.ink)
+            let tongue = ramp(2.3, 3.6, tall)
+            if tongue > 0.02 { put(Self.ball, 0, -7.6 - tall * 0.7, lift: 0.5, size: V3(2, 1.5, 0.5) * tongue, tint: V4(1, 0.5, 0.55, 1)) }
         }
     }
 }
