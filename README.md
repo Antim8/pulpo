@@ -164,6 +164,4 @@ The idea of an animal that keeps your pointer company comes from [catcursor.spac
 
 ## Licence
 
-Free for personal use, non-profits, schools and public institutions. For commercial use, please ask first by opening an [issue](https://github.com/Antim8/pulpo/issues).
-
-The exact terms are in the [PolyForm Noncommercial License 1.0.0](LICENSE.md). You may change and share Pulpo for noncommercial purposes; pass the licence and its copyright notice on with every copy.
+Copyright © 2026 Antim8. Pulpo is free software under the [GNU General Public License, version 3](LICENSE). You may use, change and share it. If you pass on a copy, changed or not, it stays under the same licence and its source code must be available.
