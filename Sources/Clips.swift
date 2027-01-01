@@ -31,8 +31,8 @@ enum Clip: CaseIterable {
         case .purr: 1.6
         case .spark: 1.5
         case .munch: 2.6
-        case .hide: 4.4
-        case .jar: 4.6
+        case .hide: 6.4
+        case .jar: 5.6
         }
     }
 
@@ -91,6 +91,12 @@ struct Pose {
 
     mutating func reach(_ arm: Int, _ x: Float, _ y: Float, _ z: Float, _ weight: Float) {
         reach[arm] = Reach(point: V3(x, y, z), weight: weight, bulge: V3(x < 0 ? -10 : 10, -4, 6))
+    }
+
+    /// Reaches for a point on the ground of the scene instead of one on the body, curving past `via`.
+    mutating func grab(_ arm: Int, _ point: V3, via: V3, _ weight: Float) {
+        let body = V3(shift.x, shift.y + hop, 0), middle = (point - body) / 2 + V3(0, -4.5, 0)
+        reach[arm] = Reach(point: point - body, weight: weight, bulge: via - body - middle)
     }
 
     mutating func arms(_ spread: Float, _ sag: Float, _ curl: Float, _ weight: Float) {
@@ -237,24 +243,37 @@ struct Pose {
             eyes = u < 0.2 ? .wide : .happy
             mouth = u < 0.26 || (sin(t * 17) > 0 && chew > 0.5) ? .wide : .smile
         case .hide:
-            let inside = ramp(0.12, 0.24, u) * (1 - ramp(0.86, 0.95, u)), peek = ramp(0.5, 0.56, u) * (1 - ramp(0.76, 0.8, u))
-            puff = -0.62 * inside + 0.24 * peek
-            shift.y -= 9 * inside
-            arms(11, 6, 2, inside)
-            roll += sin(t * 22) * 0.05 * ramp(0.3, 0.33, u) * (1 - ramp(0.42, 0.46, u))
+            // Like a real coconut octopus: hops into half a clam, pulls the other half over itself and peeks out.
+            let inside = ramp(0.08, 0.16, u) * (1 - ramp(0.9, 0.97, u)), gap = Toy.clamGap(u)
+            let peek = ramp(0.38, 0.42, u) * (1 - ramp(0.53, 0.56, u)) + ramp(0.73, 0.77, u) * (1 - ramp(0.84, 0.88, u))
+            hop += 17 * sin(.pi * ramp(0.01, 0.17, u)) + 15 * sin(.pi * ramp(0.88, 1, u))
+            puff = -0.36 * inside
+            shift.y += (3.5 * peek - 6) * inside
+            arms(9, 5, 2, inside)
+            wave *= 1 - inside
+            let hold = ramp(0.16, 0.24, u) * (1 - ramp(0.53, 0.56, u)) + ramp(0.73, 0.76, u) * (1 - ramp(0.9, 0.95, u))
+            for (upper, lower, way) in [(Self.left, Self.frontLeft, Float(-1)), (Self.right, Self.frontRight, 1)] {
+                grab(upper, Toy.onLid(V3(way * 24, 1, 10), gap), via: V3(way * 20, 6, 12), hold)
+                grab(lower, Toy.clamCenter + Toy.clamTilt.act(V3(way * 17, 0, 18)), via: V3(way * 15, -1, 15), hold)
+            }
+            roll += sin(t * 22) * 0.05 * ramp(0.6, 0.62, u) * (1 - ramp(0.67, 0.7, u))
             gaze.x = sin(t * 3.4) * 2 * peek
-            eyes = u < 0.5 ? .closed : u < 0.86 ? .wide : .happy
+            eyes = u > 0.55 && u < 0.72 ? .closed : peek > 0.5 ? .wide : .happy
         case .jar:
-            // Holds the jar with one arm and unscrews the lid with the other, then takes out the star.
-            let twist = ramp(0.08, 0.14, u) * (1 - ramp(0.5, 0.54, u)), take = ramp(0.54, 0.6, u) * (1 - ramp(0.9, 0.98, u))
+            // Holds the jar with one arm and unscrews the lid with the other, then reaches in from above and takes out the shrimp.
+            let twist = ramp(0.07, 0.12, u) * (1 - ramp(0.39, 0.43, u)), take = ramp(0.4, 0.47, u) * (1 - ramp(0.91, 0.98, u))
             reach(Self.frontRight, 17, -20, 27, on)
-            let lift = ramp(0.62, 0.74, u)
-            if u < 0.54 { reach(Self.right, 27 + cos(t * 9) * 4, 0, 24 + sin(t * 9) * 4, twist) }
-            else { reach(Self.right, mix(26, 20, lift), mix(-4, 24, lift), 22, take) }
+            let dip = ramp(0.49, 0.58, u) * (1 - ramp(0.64, 0.73, u)), lift = ramp(0.7, 0.8, u)
+            if u < 0.41 { reach(Self.right, 27 + cos(t * 9) * 4, 0, 24 + sin(t * 9) * 4, twist) }
+            else {
+                let above = Toy.jarSpot + V3(0, mix(25, 8, dip), 0)
+                grab(Self.right, simd_mix(above, V3(21, 24, 22), V3(repeating: lift)), via: simd_mix(above + V3(0, mix(12, 34, dip), 0), V3(30, 4, 20), V3(repeating: lift)), take)
+            }
             roll -= 0.1 * twist + sin(t * 9) * 0.03 * twist
             yaw += 0.35 * on * (1 - lift)
-            eyes = u < 0.5 ? (sin(t * 4.5) > 0.3 ? .strain : .open) : u < 0.64 ? .wide : .happy
-            mouth = u > 0.5 ? .wide : .smile
+            gaze = V2(1.6, -1.2) * dip
+            eyes = u < 0.4 ? (sin(t * 4.5) > 0.3 ? .strain : .open) : u < 0.7 ? .wide : .happy
+            mouth = u > 0.7 ? .wide : u > 0.4 && u < 0.48 ? .gasp : .smile
         }
     }
 }

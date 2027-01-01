@@ -167,8 +167,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
         }
     }
 
+    private let textCursor = NSCursor.iBeam.image.tiffRepresentation
     private func isPointerOnText() -> Bool {
-        NSCursor.currentSystem?.image.tiffRepresentation == NSCursor.iBeam.image.tiffRepresentation
+        NSCursor.currentSystem?.image.tiffRepresentation == textCursor
     }
 
     @objc private func appWillLaunch() {
@@ -221,7 +222,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
             let screen = display.visibleFrame
             octopus.bounds = (V2(Float(screen.minX), Float(screen.minY)), V2(Float(screen.maxX), Float(screen.maxY)))
         }
-        if link.timestamp - textCheck.time > 0.3 && mouse != textCheck.mouse {
+        if link.timestamp - textCheck.time > 0.12 && mouse != textCheck.mouse {
             textCheck = (link.timestamp, mouse)
             octopus.isOnText = settings.bool(forKey: Key.fades) && isPointerOnText()
         }
@@ -321,7 +322,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
         add(focusEnd == nil ? "Focus for \(settings.integer(forKey: Key.focus)) Minutes" : "Stop Focusing", to: menu) { [self] in toggleFocus() }
         menu.addItem(.separator())
         let toys = submenu("Play")
-        for (title, play) in [("Drop a Shrimp", { $0.feed() }), ("Hide in a Shell", { $0.toy(.hide) }), ("Open a Jar", { $0.toy(.jar) })] as [(String, (Octopus) -> Void)] {
+        for (title, play) in [("Drop a Shrimp", { $0.feed() }), ("Hide in a Clam", { $0.toy(.hide) }), ("Open a Jar", { $0.toy(.jar) })] as [(String, (Octopus) -> Void)] {
             add(title, to: toys) { [self] in play(octopus) }
         }
         let hasFriend = settings.bool(forKey: Key.friend)

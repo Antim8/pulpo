@@ -107,6 +107,51 @@ enum Toy {
         return mesh
     }()
 
+    /// Half a clam like a bowl, 1 in every direction: ribs outside, mother-of-pearl inside.
+    static let clam: Mesh = {
+        var mesh = Mesh()
+        let steps = 12, sides = 96, ribs: Float = 20
+        let outside = (0...steps).map { (Float($0) / Float(steps) * .pi / 2, Float(1)) }
+        for (a, size) in outside + outside.reversed().map({ ($0.0, Float(0.9)) }) {
+            for j in 0...sides {
+                let round = Float(j) / Float(sides) * 2 * .pi, rib = cos(round * ribs), height = 0.035 * sin(a)
+                let way = V3(sin(round), 0, cos(round)), along = V3(cos(round), 0, -sin(round))
+                let out = way * sin(a) + V3(0, -cos(a), 0), r = size + rib * height
+                let band = ramp(-0.5, 0.6, sin(a * 11)) * 0.55 + (1 - rib) * 0.16
+                let color = size == 1 ? simd_mix(V4(1, 0.91, 0.76, 1), V4(0.72, 0.42, 0.3, 1), V4(repeating: band)) : V4(1, 0.87, 0.85, 1)
+                let normal = size == 1 ? simd_normalize(out + along * (ribs * height * sin(round * ribs) * 0.7)) : -out
+                mesh.vertices.append(Vertex(position: V4(out * r, 3), normal: V4(normal, 0), color: color))
+            }
+        }
+        let row = UInt32(sides + 1)
+        for k in 0..<UInt32(2 * steps + 1) {
+            for j in 0..<UInt32(sides) {
+                let a = k * row + j
+                mesh.indices += [a, a + row, a + 1, a + 1, a + row, a + row + 1]
+            }
+        }
+        return mesh
+    }()
+    static let clamCenter = V3(0, -12, 2), clamSize = V3(27, 15, 23), lidSize = V3(27, 20, 23)
+    static let clamTilt = simd_quatf(angle: 0.24, axis: V3(1, 0, 0))
+
+    /// How far the upper half is open, in radians: pulled almost shut, closed, a careful look, open.
+    static func clamGap(_ u: Float) -> Float {
+        var gap = mix(1.75, 0.5, ramp(0.27, 0.4, u))
+        gap = mix(gap, 0, ramp(0.55, 0.59, u))
+        gap = mix(gap, 0.42, ramp(0.71, 0.76, u))
+        return mix(gap, 1.75, ramp(0.86, 0.92, u))
+    }
+
+    /// Turns a point of the closed upper half around the hinge at the back.
+    static func onLid(_ point: V3, _ gap: Float) -> V3 {
+        let hinge = V3(0, 0, -clamSize.z)
+        return clamCenter + clamTilt.act(hinge + simd_quatf(angle: -gap, axis: V3(1, 0, 0)).act(point - hinge))
+    }
+
+    /// Where the jar stands.
+    static let jarSpot = V3(26, -28, 16)
+
     /// A shrimp lying on its side, head to the right, about 15 long.
     static let shrimp: Mesh = {
         var mesh = Mesh()

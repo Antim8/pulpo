@@ -23,7 +23,7 @@ Later versions come with *Check for Updates…* in its menu. To remove it, quit 
 To build it yourself you need Xcode or its command line tools:
 
 ```bash
-git clone git@github.com:Antim8/pulpo.git
+git clone https://github.com/Antim8/pulpo.git
 cd pulpo
 ./build.sh && open build/Pulpo.app
 ```
@@ -35,7 +35,7 @@ Pulpo has no Dock icon. Look for the 🐙 in the menu bar:
 | Pause / Resume | Hides the octopus and stops all animation. ⌃⌥⌘P does the same in every app |
 | Hide in … | Stays away from the app you are using |
 | Focus for 25 Minutes | It keeps still and the menu bar counts down; at the end it cheers and suggests a break |
-| Play | Drop a shrimp for it to hunt, let it hide in a shell or open a jar |
+| Play | Drop a shrimp for it to hunt, let it hide in a clam or fetch one out of a jar |
 | Second Octopus | A friend that follows the first one and answers its gestures |
 | Colour, Pattern, Hat, Size, Sounds | How it looks and whether you hear it |
 | All Animations… | Every animation in a window, slowed down and with joints if you like |
@@ -145,7 +145,7 @@ To refresh the overview picture (needs [ffmpeg](https://ffmpeg.org)):
 
 ```bash
 build/Pulpo.app/Contents/MacOS/Pulpo --frames build/frames
-ffmpeg -y -framerate 25 -i build/frames/%03d.png -vf "fps=20,scale=960:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=160[p];[b][p]paletteuse=dither=none" docs/clips.gif
+ffmpeg -y -framerate 25 -i build/frames/%03d.png -vf "fps=15,scale=840:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=160[p];[b][p]paletteuse=dither=none" docs/clips.gif
 ```
 
 ## Known limits
@@ -156,7 +156,7 @@ ffmpeg -y -framerate 25 -i build/frames/%03d.png -vf "fps=20,scale=960:-1:flags=
 - *Camouflage* reads only the desktop pictures that come with macOS. With your own picture it uses a light or dark grey, because reading it could make macOS ask for permission.
 - The app is not notarised by Apple, so macOS blocks it at first launch on another Mac.
 
-Plans and ideas are in the [issues](https://github.com/Antim8/pulpo/issues).
+Plans and ideas are in the [issues](https://github.com/Antim8/pulpo/issues). Contributions are welcome; by sending one you agree that it is published under the same licence as Pulpo.
 
 ## Credits
 

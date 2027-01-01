@@ -44,8 +44,8 @@ enum Dev {
             Demo(name: "Listens (microphone in use)", seconds: 4) { o, t, frame in if frame == 8 { o.listen(true) }; if frame == 80 { o.listen(false) }; return .zero },
             clip("Purr (petting)", .purr), clip("Charged (power cable)", .spark),
             Demo(name: "Hunts a shrimp", seconds: 4, half: 130) { o, _, frame in if frame == 5 { o.feed() }; return .zero },
-            Demo(name: "Hides in a shell", seconds: 5) { o, _, frame in if frame == 5 { o.toy(.hide) }; return .zero },
-            Demo(name: "Opens a jar", seconds: 5) { o, _, frame in if frame == 5 { o.toy(.jar) }; return .zero },
+            Demo(name: "Hides in a clam", seconds: 7) { o, _, frame in if frame == 5 { o.toy(.hide) }; return .zero },
+            Demo(name: "Opens a jar", seconds: 6) { o, _, frame in if frame == 5 { o.toy(.jar) }; return .zero },
         ]
     }()
 
@@ -298,12 +298,14 @@ enum Dev {
         check(tuned.clip == nil && tuned.isMoving == false, "it ignores what you turned off, but plays \(String(describing: tuned.clip))")
         tuned.isBusy = false
         tuned.isOnText = true
-        waitTuned(4)
-        check(tuned.opacity < 0.5, "it is see-through beside text")
+        waitTuned(0.3)
+        check(tuned.opacity < 0.3, "it quickly turns see-through over text")
         pointer.x += 10
-        waitTuned(1)
-        check(tuned.opacity > 0.9, "it is solid again when you go on")
+        waitTuned(0.3)
+        check(tuned.opacity < 0.3, "it stays see-through while you read on")
         tuned.isOnText = false
+        waitTuned(1)
+        check(tuned.opacity > 0.9, "it is solid again away from text")
         tuned.napsInCorner = true
         waitTuned(30)
         check(tuned.isAsleep && tuned.position.x < 60 && tuned.position.y < 60, "it naps in the corner, but is at \(tuned.position)")
@@ -370,6 +372,22 @@ enum Dev {
         }
         pointer = V2(700, 500)
         waitFed(4)
+        // Every arm stays in the closed clam, and the arm enters the jar through its neck.
+        fed.toy(.hide)
+        waitFed(Double(Clip.hide.seconds) * 0.65)
+        check(fed.arms.joined().allSatisfy { simd_length(Toy.clamTilt.inverse.act($0 - Toy.clamCenter) / Toy.lidSize) < 1 }, "it fits into the closed clam")
+        waitFed(5)
+        fed.toy(.jar)
+        waitFed(Double(Clip.jar.seconds) * 0.61)
+        let dipped = fed.arms[Pose.right], neck = Toy.jarSpot + V3(0, 19, 0)
+        check(dipped[dipped.count - 1].y < neck.y - 5, "the arm reaches into the jar")
+        check(dipped.indices.dropFirst().allSatisfy { k in
+            let a = dipped[k - 1], b = dipped[k]
+            guard (a.y - neck.y) * (b.y - neck.y) < 0, a.y > b.y else { return true }
+            let cut = simd_mix(a, b, V3(repeating: (a.y - neck.y) / (a.y - b.y)))
+            return simd_length(V2(cut.x - neck.x, cut.z - neck.z)) < 6.4
+        }, "the arm enters the jar from above")
+        waitFed(5)
         fed.toy(.jar)
         pointer = V2(1100, 500)
         waitFed(3)
@@ -571,9 +589,9 @@ enum Dev {
         }, to: path)
     }
 
-    /// Writes four seconds of all animations side by side, as numbered pictures.
+    /// Writes seven seconds of all animations side by side, as numbered pictures.
     static func frames(to folder: String) throws {
-        let columns = 6, rows = (demos.count + 5) / 6, cell = 210, fps = 25, count = fps * 4
+        let columns = 6, rows = (demos.count + 5) / 6, cell = 210, fps = 25, count = fps * 7
         let renderer = try Renderer()
         var pictures = [[(NSImage, V2)]](repeating: [], count: demos.count)
         for index in demos.indices {

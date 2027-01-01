@@ -92,7 +92,7 @@ final class Octopus {
     private var lastDrag = Drag.none
 
     // What it is doing
-    private var clipStart = 0.0, lastActive = 0.0, lastPointed = 0.0, arrived = 0.0, nextFidget = 4.0, nextEmit = 0.0, nextBubble = 0.0
+    private var clipStart = 0.0, lastActive = 0.0, arrived = 0.0, nextFidget = 4.0, nextEmit = 0.0, nextBubble = 0.0
     private var clickPoint = V2.zero, slapArm = Pose.left
     private var shake = ShakeDetector()
     private var clicks: [Double] = []
@@ -320,7 +320,7 @@ final class Octopus {
         if let sound = next.sound { onSound?(sound) }
     }
 
-    private func wake() { home = nil; lastActive = time; lastPointed = time; nextFidget = time + 3.5; isAsleep = false }
+    private func wake() { home = nil; lastActive = time; nextFidget = time + 3.5; isAsleep = false }
 
     // MARK: Simulation
 
@@ -377,7 +377,7 @@ final class Octopus {
         sleepiness = mix(sleepiness, isAsleep ? 1 : 0, ease(3))
         settled = mix(settled, !isMoving && time - arrived > 1.2 ? 1 : 0, ease(isMoving ? 12 : 2.5))
         climb *= exp(-dt * 2.2)
-        fade = mix(fade, isOnText && !isMoving && time - lastPointed > 1.5 ? 0.4 : 1, ease(4))
+        fade = mix(fade, isOnText && !isMoving ? 0.22 : 1, ease(isOnText && !isMoving ? 12 : 6))
         typing = mix(typing, time - lastKey < 1.3 && !isMoving && clip == nil && menuSpot == nil ? 1 : 0, ease(9))
         crouch = mix(crouch, noticing > 0 ? 1 : 0, ease(noticing > 0 ? 24 : 12))
         headset = mix(headset, isListening ? 1 : 0, ease(9))
@@ -752,7 +752,9 @@ final class Octopus {
         solid.add(Self.bulb, at: body, turn: facing, scale: scale)
         addFace(p, body, facing, scale, dt)
         if let mesh = hat.mesh {
-            solid.add(mesh, at: body + facing.act(V3(-4, 17.5, 1) * scale), turn: facing * simd_quatf(angle: 0.2, axis: V3(0, 0, 1)), scale: V3(repeating: 1 + p.puff))
+            // Folds under the closed clam.
+            let fold = clip == .hide ? max(1 - Toy.clamGap(Float(time - clipStart) / Clip.hide.seconds) / 0.4, 0) * 0.65 : 0
+            solid.add(mesh, at: body + facing.act(V3(-4, 17.5, 1) * scale), turn: facing * simd_quatf(angle: 0.2, axis: V3(0, 0, 1)), scale: V3(1, 1 - fold, 1) * (1 + p.puff))
         }
         if headset > 0.02 { solid.add(Toy.headphones, at: body + facing.act(V3(0, 4, -1) * scale), turn: facing, scale: scale * mix(1.5, 1, headset) * min(headset * 3, 1)) }
         swing(V2(body.x, body.y), moved, dt)
@@ -930,18 +932,26 @@ final class Octopus {
             let left = u < 0.3 ? 1 : u < 0.44 ? 0.72 : u < 0.58 ? 0.48 : 0.26 as Float
             solid.add(Toy.shrimp, at: simd_mix(V3(from.x, from.y, 28), body + V3(5, -11, 34), V3(repeating: way)), scale: V3(repeating: left))
         case .hide:
-            let grow = ramp(0, 0.13, u) * (1 - ramp(0.9, 1, u)), knock = sin(t * 22) * 0.05 * ramp(0.3, 0.33, u) * (1 - ramp(0.42, 0.46, u))
-            solid.add(Toy.shell, at: V3(4, 1, 14), turn: simd_quatf(angle: knock, axis: V3(0, 0, 1)), scale: V3(repeating: 1.05 * grow + 0.001))
+            let grow = ramp(0.04, 0.09, u) * (1 - ramp(0.95, 1, u)) + 0.001, gap = Toy.clamGap(u)
+            let knock = simd_quatf(angle: sin(t * 22) * 0.05 * ramp(0.6, 0.62, u) * (1 - ramp(0.67, 0.7, u)), axis: V3(0, 0, 1))
+            func half(_ center: V3, _ turn: simd_quatf, _ size: V3) {
+                let ground = V3(0, -27, 0)
+                solid.add(Toy.clam, at: ground + knock.act(center - ground) * grow, turn: knock * turn, scale: size * grow)
+            }
+            half(Toy.clamCenter, Toy.clamTilt, Toy.clamSize)
+            half(Toy.onLid(.zero, gap), Toy.clamTilt * simd_quatf(angle: .pi - gap, axis: V3(1, 0, 0)), Toy.lidSize)
         case .jar:
-            let grow = ramp(0, 0.07, u) * (1 - ramp(0.92, 1, u)) + 0.001, base = V3(26, -28, 16)
+            let grow = ramp(0, 0.06, u) * (1 - ramp(0.93, 1, u)) + 0.001, base = Toy.jarSpot
             clear.add(Toy.jarGlass, at: base, scale: V3(repeating: grow))
-            let off = ramp(0.5, 0.62, u)
+            let off = ramp(0.41, 0.51, u)
             if off < 1 {
                 solid.add(Toy.jarLid, at: base + V3(10 * off, 18.5 * grow + 34 * off, 0), turn: simd_quatf(angle: -off * 3, axis: V3(0, 0, 1)) * simd_quatf(angle: t * 9, axis: V3(0, 1, 0)),
                           scale: V3(repeating: grow * (1 - off * off)))
             }
-            let out = ramp(0.58, 0.74, u), spot = simd_mix(base + V3(0, 7, 0), V3(20, 30, 28), V3(repeating: out))
-            solid.add(.star, at: spot, turn: simd_quatf(angle: sin(t * 3) * 0.3, axis: V3(0, 0, 1)), scale: V3(repeating: (4 + 2 * out) * grow), tint: Self.gold)
+            // Hangs on the arm tip once it is grabbed.
+            let out = ramp(0.72, 0.8, u), tip = arms[Pose.right][Self.joints - 1] + simd_mix(V3(0, -2, 0), V3(0, 3, 4), V3(repeating: out))
+            let spot = simd_mix(base + V3(0, 6 * grow, 0), tip, V3(repeating: ramp(0.59, 0.63, u)))
+            solid.add(Toy.shrimp, at: spot, turn: simd_quatf(angle: sin(t * 3) * 0.3, axis: V3(0, 0, 1)), scale: V3(repeating: (0.65 + 0.4 * out) * grow))
         default: break
         }
     }
