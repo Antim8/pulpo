@@ -394,6 +394,26 @@ enum Dev {
         check(fed.clip == .jar && !fed.isMoving, "it finishes with the jar before it follows")
         waitFed(5)
         check(simd_distance(fed.position, pointer) < 95, "then it follows")
+        // A busy Mac sends it to sleep in a corner, and the friend where it is.
+        var load = Load()
+        for _ in 0..<5 { load.add(1, isHot: false) }
+        check(!load.isHigh, "a short peak is no load")
+        for _ in 0..<15 { load.add(1, isHot: false) }
+        check(load.isHigh, "it notices a busy Mac")
+        for _ in 0..<5 { load.add(0.2, isHot: false) }
+        check(load.isHigh, "a short pause is no calm")
+        for _ in 0..<15 { load.add(0.2, isHot: false) }
+        check(!load.isHigh, "it notices when the Mac is calm again")
+        load.add(0.2, isHot: true)
+        check(load.isHigh, "it notices a hot Mac")
+        let pal = Octopus()
+        pal.seat = Octopus.friendSeat
+        fed.isExhausted = true
+        for _ in 0..<600 { fed.step(1 / 60, pointer: pointer, drag: .none); pal.keepCompany(with: fed, pointer: pointer, 1 / 60) }
+        check(fed.isStill && fed.position.y < 60 && pal.isStill, "both sleep while the Mac is busy")
+        fed.isExhausted = false
+        waitFed(5)
+        check(!fed.isAsleep && simd_distance(fed.position, pointer) < 95, "it comes back when the Mac is calm")
         fed.ignored = Set(Reaction.allCases)
         heard = []
         fed.charged(); fed.type(3); waitFed(1)

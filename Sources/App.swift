@@ -29,6 +29,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
     private var menuTimer: Timer?
     private var paused = false, isDisturbing = false, isLocked = false, isDisplayAsleep = false
     private var isHidden: Bool { paused || isDisturbing || isLocked || isDisplayAsleep }
+    private var load = Load()
+    private var isResting = false, keepsAwake = false, restMouse = NSPoint.zero   // naps because the Mac is busy
     private var display: NSRect?
     private var textCheck: (time: Double, mouse: NSPoint) = (0, .zero)
     private lazy var shortcut = Shortcut { [weak self] in self?.togglePause() }
@@ -50,14 +52,14 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
             self?.handle($0)
         }
         volume = Volume { [weak self] level, muted in
-            guard let self, !isHidden else { return }
+            guard let self, !isHidden, !isResting else { return }
             octopus.volumeChanged(to: level, muted: muted)
         }
         microphone = Microphone { [weak self] in self?.octopus.listen($0) }
         power = Power { [weak self] level, isOnPower in
             guard let self else { return }
             octopus.isTired = !isOnPower && level <= 20 && !octopus.ignored.contains(.battery)
-            if charger == false && isOnPower && !isHidden { octopus.charged() }
+            if charger == false && isOnPower && !isHidden && !isResting { octopus.charged() }
             charger = isOnPower
         }
         let workspace = NSWorkspace.shared.notificationCenter
@@ -100,14 +102,38 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
             octopus.play(.cheer)
         }
         if let end = breakEnd, end <= Date() { breakEnd = nil }
+        load.measure()
+        checkLoad()
         showStatus()
         Look.dress(octopus)   // the day or what is under it may have changed
         checkSurroundings()
     }
 
+    /// Naps while the Mac is busy, and stops drawing once asleep.
+    private func checkLoad() {
+        if !load.isHigh { keepsAwake = false }
+        let now = load.isHigh && !keepsAwake && settings.bool(forKey: Key.rests)
+        guard now != isResting else { return }
+        isResting = now
+        if now {
+            menuClosed()
+            (press, restMouse) = (nil, NSEvent.mouseLocation)
+            (octopus.isBusy, octopus.isOnText) = (false, false)
+        }
+        octopus.isExhausted = now
+        showOrHide()
+    }
+
+    /// For when the user wants it anyway. Lasts until the Mac is calm again.
+    private func wakeAnyway() {
+        keepsAwake = true
+        checkLoad()
+        showStatus()
+    }
+
     private func showStatus() {
         let minutes = focusEnd.map { Int(($0.timeIntervalSinceNow / 60).rounded(.up)) }
-        let title = minutes.map { "🐙 \($0) min" } ?? (breakEnd != nil ? "🐙 Time for a break!" : "🐙")
+        let title = minutes.map { "🐙 \($0) min" } ?? (breakEnd != nil ? "🐙 Time for a break!" : isResting ? "🐙 💤" : "🐙")
         guard status.button?.title != title else { return }
         status.button?.title = title
         status.button?.setAccessibilityLabel(title.replacingOccurrences(of: "🐙", with: "Pulpo"))
@@ -146,14 +172,16 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
         friend?.octopus.appear()
     }
 
+    private var isStill: Bool { isResting && octopus.isStill && friend?.octopus.isStill ?? true }
+
     private func showOrHide() {
         if isHidden { menuClosed() }
-        link.isPaused = isHidden
+        link.isPaused = isHidden || isStill
         for pet in [pet, friend] { pet?.show(!isHidden, inCaptures: settings.bool(forKey: Key.captures)) }
     }
 
     private func handle(_ event: NSEvent) {
-        guard !isHidden else { return }
+        guard !isHidden, !isResting else { return }
         switch event.type {
         case .leftMouseDown:
             press = (NSEvent.mouseLocation, NSPasteboard(name: .drag).changeCount, isPointerOnText())
@@ -173,6 +201,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
     }
 
     @objc private func appWillLaunch() {
+        guard !isResting else { return }
         octopus.isBusy = true
         // Some apps never report that they finished starting.
         NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(appDidLaunch), object: nil)
@@ -182,7 +211,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
     @objc private func appDidLaunch() { octopus.isBusy = false }
 
     @objc private func menuOpened() {
-        guard !isHidden else { return }
+        guard !isHidden, !isResting else { return }
         octopus.menuOpened()
         // The menu appears a moment after this, and submenus come and go.
         menuTimer?.invalidate()
@@ -211,7 +240,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
     }
 
     @objc private func frame(_ link: CADisplayLink) {
-        let mouse = NSEvent.mouseLocation
+        let mouse = isResting ? restMouse : NSEvent.mouseLocation
         if let display = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) {
             if let old = self.display, old != display.frame {
                 octopus.changeDisplay()
@@ -222,13 +251,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
             let screen = display.visibleFrame
             octopus.bounds = (V2(Float(screen.minX), Float(screen.minY)), V2(Float(screen.maxX), Float(screen.maxY)))
         }
-        if link.timestamp - textCheck.time > 0.12 && mouse != textCheck.mouse {
+        if !isResting && link.timestamp - textCheck.time > 0.12 && mouse != textCheck.mouse {
             textCheck = (link.timestamp, mouse)
             octopus.isOnText = settings.bool(forKey: Key.fades) && isPointerOnText()
         }
         // Only how many keys were pressed, never which. That needs no permission.
         let pressed = CGEventSource.counterForEventType(.combinedSessionState, eventType: .keyDown)
-        if pressed != keys && keys != 0 { octopus.type(Int(pressed &- keys)) }
+        if pressed != keys && keys != 0 && !isResting { octopus.type(Int(pressed &- keys)) }
         keys = pressed
         // The time at which this frame will be seen, so steps stay even when the frame rate changes.
         let elapsed = Float(link.targetTimestamp - lastFrame), pointer = V2(Float(mouse.x), Float(mouse.y))
@@ -239,6 +268,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
             friend.octopus.keepCompany(with: octopus, pointer: pointer, elapsed)
             friend.draw()
         }
+        if isStill { link.isPaused = true }
 
         let rate = max(octopus.frameRate, friend?.octopus.frameRate ?? 0)
         if link.preferredFrameRateRange.preferred != rate {
@@ -311,6 +341,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
             menu.addItem(item)
             return sub
         }
+        if isResting { add("Wake Pulpo (Your Mac Is Busy)", to: menu) { [self] in wakeAnyway() } }
         let shortcutName = settings.string(forKey: Key.shortcutName) ?? ""
         add((paused ? "Resume" : "Pause") + (shortcutName.isEmpty ? "" : "   " + shortcutName), to: menu) { [self] in togglePause() }
         if let front = NSWorkspace.shared.frontmostApplication, let id = front.bundleIdentifier, id != Bundle.main.bundleIdentifier {
@@ -323,7 +354,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
         menu.addItem(.separator())
         let toys = submenu("Play")
         for (title, play) in [("Drop a Shrimp", { $0.feed() }), ("Hide in a Clam", { $0.toy(.hide) }), ("Open a Jar", { $0.toy(.jar) })] as [(String, (Octopus) -> Void)] {
-            add(title, to: toys) { [self] in play(octopus) }
+            add(title, to: toys) { [self] in wakeAnyway(); play(octopus) }
         }
         let hasFriend = settings.bool(forKey: Key.friend)
         add("Second Octopus", to: menu, on: hasFriend) { [self] in settings.set(!hasFriend, forKey: Key.friend) }

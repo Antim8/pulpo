@@ -9,14 +9,14 @@ enum Key {
     static let sounds = "sounds", fullScreen = "hideInFullScreen", captures = "showInCaptures", hiddenApps = "hiddenApps"
     static let pattern = "pattern", hat = "hat", customColor = "customColor", soundVolume = "soundVolume", focus = "focusMinutes"
     static let friend = "friend", friendColor = "friendColor"
-    static let fades = "fadesOverText", corner = "napsInCorner"
+    static let fades = "fadesOverText", corner = "napsInCorner", rests = "napsWhenBusy"
     static let shortcutKey = "shortcutKey", shortcutModifiers = "shortcutModifiers", shortcutName = "shortcutName"
 
     static let defaults: [String: Any] = [
         scale: 1.1, color: 0, speed: 1.0, distance: 44.0, nap: 20.0, menuSize: 0.5, sounds: false, fullScreen: true, captures: true,
         pattern: 0, hat: Hat.none.rawValue, customColor: "#FF7369", soundVolume: 0.6, focus: 25,
         friend: false, friendColor: 3,
-        hiddenApps: [String](), fades: true, corner: false,
+        hiddenApps: [String](), fades: true, corner: false, rests: true,
         shortcutKey: kVK_ANSI_P, shortcutModifiers: controlKey | optionKey | cmdKey, shortcutName: "⌃⌥⌘P",
     ]
 
@@ -194,6 +194,7 @@ private struct BehaviourSettings: View {
     @AppStorage(Key.menuSize) private var menuSize = 0.5
     @AppStorage(Key.fades) private var fades = true
     @AppStorage(Key.corner) private var corner = false
+    @AppStorage(Key.rests) private var rests = true
     @AppStorage(Key.focus) private var focus = 25
 
     var body: some View {
@@ -213,6 +214,7 @@ private struct BehaviourSettings: View {
                     Text("Never").tag(Double.infinity)
                 }
                 Toggle("Nap in a corner of the screen", isOn: $corner)
+                Toggle("Nap while your Mac is busy or hot", isOn: $rests)
             }
             Section { Stepper("Focus timer: \(focus) minutes", value: $focus, in: 5...120, step: 5) }
             Section("Reactions") {

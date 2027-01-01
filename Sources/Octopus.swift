@@ -43,6 +43,16 @@ final class Octopus {
     var seat: Float = 44                   // how far from the pointer it sits
     var sleepDelay = 20.0
     var napsInCorner = false
+    /// The Mac is busy: yawns, goes to a corner and naps until this ends.
+    var isExhausted = false {
+        didSet {
+            guard isExhausted != oldValue else { return }
+            snack = nil
+            if isExhausted { play(.yawn) } else { if isAsleep { play(.wake) }; wake() }
+        }
+    }
+    /// Fast asleep, so there is nothing new to draw.
+    var isStill: Bool { isAsleep && !isMoving && clip == nil && sleepiness > 0.95 }
     var ignored: Set<Reaction> = []
     var pattern = Pattern.plain, hat = Hat.none
     var isFocused = false                  // no gestures or strolls while you concentrate
@@ -306,6 +316,7 @@ final class Octopus {
         }
         if (other.menuSpot != nil) != (menuSpot != nil) { if menuSpot == nil { menuOpened() } else { menuClosed() } }
         if menuSpot != nil { menus = other.menus + [(spot - room, spot + room)] }
+        if other.isExhausted && other.isAsleep && !isMoving { isAsleep = true }
         step(dt, pointer: spot, drag: .none)
     }
 
@@ -545,9 +556,9 @@ final class Octopus {
     private func rest() {
         guard !isMoving, !isAsleep, lastDrag == .none, menuSpot == nil else { return }
         let quiet = time - lastActive
-        if isListening && time - listensSince! < 120 { return }   // all ears; in long meetings it may nap
-        if quiet > sleepDelay {
-            if napsInCorner && home == nil, let bounds {
+        if isListening && !isExhausted && time - listensSince! < 120 { return }   // all ears; in long meetings it may nap
+        if isExhausted ? clip == nil : quiet > sleepDelay {
+            if napsInCorner || isExhausted, home == nil, let bounds {
                 let center = (bounds.low + bounds.high) / 2, here = position * size
                 home = V2(here.x < center.x ? bounds.low.x : bounds.high.x, bounds.low.y)
                 napPointer = pointer * size
@@ -556,7 +567,7 @@ final class Octopus {
             }
             isAsleep = true
             clip = nil
-        } else if clip == nil && time > nextFidget && quiet > 2.5 {
+        } else if !isExhausted && clip == nil && time > nextFidget && quiet > 2.5 {
             nextFidget = time + .random(in: 4...7)
             // The last thing before a nap is always a yawn.
             if quiet > sleepDelay - 5 || isTired && Bool.random() { play(.yawn) }

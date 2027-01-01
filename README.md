@@ -46,7 +46,7 @@ Pulpo has no Dock icon. Look for the 🐙 in the menu bar:
 ### Settings
 
 - **General:** size, colour, pattern and hat with a live preview, the second octopus, sounds and their volume, start at login, whether it shows up in screenshots and video calls, and the pause shortcut.
-- **Behaviour:** speed, distance to the pointer, size beside menus, when it naps and whether it does so in a corner, turning see-through over text, the length of the focus timer, and a switch for every reaction.
+- **Behaviour:** speed, distance to the pointer, size beside menus, when it naps and whether it does so in a corner or while the Mac is busy, turning see-through over text, the length of the focus timer, and a switch for every reaction.
 - **Apps:** apps it stays away from, and whether it hides in full screen.
 
 Three colours adapt: *Accent Colour* follows the Mac, *Camouflage* takes the colour of the desktop picture around it, and *Your Colour* is free. The hat *On Holidays* appears only around Halloween, Christmas and New Year.
@@ -81,6 +81,7 @@ Move the app to Applications before you turn on *Start at login*.
 | Pause for a few seconds | Settles, strolls around the pointer, waves, looks around, scratches, juggles or plays rock |
 | Move to another display | Dives, then pops up beside the pointer over there |
 | Watch something in full screen | Hides, then comes back with a wave |
+| Keep the Mac busy, or let it get hot | Yawns, naps in a corner and stops drawing until there is power to spare. *Wake Pulpo* in the menu brings it back earlier |
 | Do nothing for 20 seconds | Yawns and naps; wakes with a jump when you leave |
 
 ### Reduce Motion
@@ -112,7 +113,7 @@ On an M1 Pro it uses about 6 % of one CPU core at rest, 3 % when napping, 10 % w
 | `Sources/Gallery.swift` | Window with all animations, live preview |
 | `Sources/Windows.swift` | Finds open menus and full-screen windows |
 | `Sources/Shortcut.swift` | Keyboard shortcut for pausing |
-| `Sources/Volume.swift`, `Sources/Microphone.swift`, `Sources/Power.swift` | Volume, microphone and battery watchers |
+| `Sources/Volume.swift`, `Sources/Microphone.swift`, `Sources/Power.swift`, `Sources/Load.swift` | Volume, microphone, battery and processor watchers |
 | `Sources/Sounds.swift` | Sounds, computed in code |
 | `Sources/Updates.swift` | Finds, checks and installs new versions |
 | `Sources/Dev.swift` | Self-test, icon and animation overview |
